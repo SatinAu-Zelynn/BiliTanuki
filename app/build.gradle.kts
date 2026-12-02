@@ -7,15 +7,15 @@ plugins {
 }
 
 android {
-    namespace = "cn.satinau.biliclient.wear"
+    namespace = "cn.satinau.bilitanuki"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "cn.satinau.BiliClient"
+        applicationId = "cn.satinau.bilitanuki"
         minSdk = 34 // Wear OS 5 (Android 14) 及以上纯手表架构
         targetSdk = 36 // Wear OS 6 (Android 16)
-        versionCode = 3000001
-        versionName = "2.9.8-wear"
+        versionCode = 1
+        versionName = "0.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -52,9 +52,14 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(project.layout.projectDirectory.file("compose_compiler_config.conf"))
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

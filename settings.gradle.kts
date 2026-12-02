@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BiliClientWearOS"
+rootProject.name = "BiliTanuki"
 include(":app")

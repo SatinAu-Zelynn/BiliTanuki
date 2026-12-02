@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">哔哩终端</string>
+    <string name="app_name">BiliTanuki</string>
     <string name="download_channel_name">离线缓存下载</string>
     <string name="playback_channel_name">音频与视频播放</string>
 </resources>

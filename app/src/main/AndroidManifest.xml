@@ -30,7 +30,7 @@
             android:name="com.google.android.wearable.standalone"
             android:value="true" />
 
-        <!-- 单 Activity 现代 Wear Compose 架构（兼容原版深度链接） -->
+        <!-- 单 Activity 现代 Wear Compose 架构（支持深度链接） -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -53,7 +53,7 @@
             </intent-filter>
         </activity>
 
-        <!-- WorkManager 前台下载服务声明（替代原版 mediaProjection hack） -->
+        <!-- WorkManager 前台下载服务声明 -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
