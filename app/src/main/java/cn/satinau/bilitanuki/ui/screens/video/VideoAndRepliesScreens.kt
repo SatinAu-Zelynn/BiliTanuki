@@ -1,5 +1,6 @@
 package cn.satinau.bilitanuki.ui.screens.video
 
+import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -133,6 +134,20 @@ class VideoInfoViewModel @Inject constructor(
         }
     }
 
+    fun clearToast() {
+        _state.update { it.copy(toast = null) }
+    }
+
+    fun updateFavoured(favoured: Boolean) {
+        _state.update { cur ->
+            val info = cur.info ?: return@update cur
+            cur.copy(
+                info = info.copy(stats = info.stats.copy(favoured = favoured)),
+                toast = if (favoured) "已更新收藏" else "已取消收藏"
+            )
+        }
+    }
+
     fun enqueueDownload(pageIndex: Int = 0, audioOnly: Boolean = false) = viewModelScope.launch {
         val info = _state.value.info ?: return@launch
         val page = info.pages.getOrNull(pageIndex) ?: return@launch
@@ -155,6 +170,8 @@ class VideoInfoViewModel @Inject constructor(
 fun VideoInfoScreen(
     aid: Long,
     bvid: String,
+    favouredResult: Boolean? = null,
+    onFavouredResultConsumed: () -> Unit = {},
     onPlay: (Long, String, Long, String) -> Unit,
     onOpenReplies: (Long, Long) -> Unit,
     onOpenUser: (Long) -> Unit,
@@ -162,9 +179,22 @@ fun VideoInfoScreen(
     onOpenRelatedVideo: (VideoCard) -> Unit,
     viewModel: VideoInfoViewModel = hiltViewModel()
 ) {
+    val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(aid, bvid) { viewModel.load(aid, bvid) }
+    LaunchedEffect(favouredResult) {
+        if (favouredResult != null) {
+            viewModel.updateFavoured(favouredResult)
+            onFavouredResultConsumed()
+        }
+    }
+    LaunchedEffect(state.toast) {
+        state.toast?.let { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            viewModel.clearToast()
+        }
+    }
 
     when {
         state.loading -> WearLoadingBox("加载视频详情...")
@@ -173,6 +203,7 @@ fun VideoInfoScreen(
             val info = state.info!!
             val firstCid = info.pages.firstOrNull()?.cid ?: 0L
             var showCollectionDialog by remember { mutableStateOf(false) }
+            var showCoverViewer by remember { mutableStateOf(false) }
             BiliListScreen(
                 title = "视频详情",
                 edgeButtonText = "立即播放",
@@ -193,6 +224,7 @@ fun VideoInfoScreen(
                                 .fillMaxWidth()
                                 .height(86.dp)
                                 .clip(RoundedCornerShape(12.dp))
+                                .clickable { showCoverViewer = true }
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(info.title, style = MaterialTheme.typography.titleSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -202,6 +234,14 @@ fun VideoInfoScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (info.pubDateText.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "发布于 ${info.pubDateText}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -258,16 +298,6 @@ fun VideoInfoScreen(
                                 )
                             }
                         }
-                    }
-                }
-
-                state.toast?.let { msg ->
-                    item {
-                        Text(
-                            msg,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
                     }
                 }
 
@@ -419,6 +449,13 @@ fun VideoInfoScreen(
                     }
                 }
             }
+
+            if (showCoverViewer && info.coverUrl.isNotBlank()) {
+                BiliImageViewerDialog(
+                    imageUrls = listOf(info.coverUrl),
+                    onDismiss = { showCoverViewer = false }
+                )
+            }
         }
     }
 }
@@ -441,6 +478,14 @@ class RepliesViewModel @Inject constructor(
     val error = MutableStateFlow<String?>(null)
 
     private var nextOffset = ""
+    private var loadedKey: Pair<Long, Int>? = null
+
+    fun ensureLoaded(oid: Long, type: Int) {
+        val key = oid to type
+        if (loadedKey == key && replies.value.isNotEmpty()) return
+        loadedKey = key
+        load(oid, type, reset = true)
+    }
 
     fun load(oid: Long, type: Int, reset: Boolean = true) {
         if (!reset && (loadingMore.value || isEnd.value)) return
@@ -519,7 +564,7 @@ fun RepliesScreen(
 
     val resolvedUpMid = if (fetchedUpMid > 0L) fetchedUpMid else initialUpMid
 
-    LaunchedEffect(oid, type) { viewModel.load(oid, type, reset = true) }
+    LaunchedEffect(oid, type) { viewModel.ensureLoaded(oid, type) }
 
     when {
         loading && list.isEmpty() -> WearLoadingBox("加载评论...")
@@ -771,6 +816,8 @@ private fun TransformingLazyColumnItemScope.ReplyMd3eCard(
         }
     }
 
+    var showPictureViewer by remember { mutableStateOf(false) }
+
     Card(
         onClick = onCardClick,
         modifier = Modifier
@@ -878,6 +925,7 @@ private fun TransformingLazyColumnItemScope.ReplyMd3eCard(
                         .height(78.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .clickable { showPictureViewer = true }
                 ) {
                     AsyncImage(
                         model = toWearThumbUrl(reply.pictures.first(), 280, 160),
@@ -1011,6 +1059,13 @@ private fun TransformingLazyColumnItemScope.ReplyMd3eCard(
                 }
             }
         }
+    }
+
+    if (showPictureViewer && reply.pictures.isNotEmpty()) {
+        BiliImageViewerDialog(
+            imageUrls = reply.pictures,
+            onDismiss = { showPictureViewer = false }
+        )
     }
 }
 
@@ -1189,18 +1244,20 @@ class AddFavoriteViewModel @Inject constructor(
         selectedIds.update { if (id in it) it - id else it + id }
     }
 
-    fun save(aid: Long, onDone: () -> Unit) = viewModelScope.launch {
+    fun save(aid: Long, onDone: (Boolean) -> Unit) = viewModelScope.launch {
         val add = (selectedIds.value - initialIds).toList()
         val del = (initialIds - selectedIds.value).toList()
-        userRepo.updateVideoFavorites(aid, add, del)
-        onDone()
+        if (add.isNotEmpty() || del.isNotEmpty()) {
+            userRepo.updateVideoFavorites(aid, add, del)
+        }
+        onDone(selectedIds.value.isNotEmpty())
     }
 }
 
 @Composable
 fun AddFavoriteScreen(
     aid: Long,
-    onDone: () -> Unit,
+    onDone: (Boolean) -> Unit,
     viewModel: AddFavoriteViewModel = hiltViewModel()
 ) {
     val folders by viewModel.folders.collectAsStateWithLifecycle()
@@ -1208,20 +1265,27 @@ fun AddFavoriteScreen(
 
     LaunchedEffect(aid) { viewModel.load(aid) }
 
-    BiliListScreen(
-        title = "添加到收藏夹",
-        edgeButtonText = "保存",
-        onEdgeButtonClick = { viewModel.save(aid, onDone) }
-    ) { spec ->
-        items(folders, key = { it.id }) { folder ->
-            CheckboxButton(
-                checked = folder.id in selected,
-                onCheckedChange = { viewModel.toggle(folder.id) },
-                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                transformation = remember(spec) { SurfaceTransformation(spec) },
-                label = { Text(folder.title) },
-                secondaryLabel = { Text("${folder.mediaCount} 个内容") }
-            )
+    Box(modifier = Modifier.fillMaxSize()) {
+        BiliListScreen(title = "添加到收藏夹") { spec ->
+            items(folders, key = { it.id }) { folder ->
+                CheckboxButton(
+                    checked = folder.id in selected,
+                    onCheckedChange = { viewModel.toggle(folder.id) },
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) },
+                    label = { Text(folder.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    secondaryLabel = { Text("${folder.mediaCount} 个内容") }
+                )
+            }
+            item { Spacer(Modifier.height(42.dp)) }
         }
+        CompactButton(
+            onClick = { viewModel.save(aid, onDone) },
+            colors = ButtonDefaults.buttonColors(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp),
+            label = { Text("保存") }
+        )
     }
 }

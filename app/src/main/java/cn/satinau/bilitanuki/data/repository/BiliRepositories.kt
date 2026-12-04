@@ -315,6 +315,13 @@ class VideoRepository @Inject constructor(
             Triple(durl, "", false)
         }
 
+        val syncedLastPlayMs = runCatching {
+            val v2 = api.getPlayerV2Info(aid = aid, cid = cid).jsonObject.obj("data")
+            val lastCid = v2?.lng("last_play_cid") ?: 0L
+            val lastTime = v2?.lng("last_play_time") ?: 0L
+            if (lastTime > 3000L && (lastCid == 0L || lastCid == cid)) lastTime else 0L
+        }.getOrDefault(0L)
+
         PlayStreamInfo(
             aid = aid,
             bvid = bvid,
@@ -325,7 +332,7 @@ class VideoRepository @Inject constructor(
             danmakuUrl = "https://comment.bilibili.com/$cid.xml",
             currentQn = data.int("quality", qn),
             availableQualities = qualities,
-            lastPlayTimeMs = data.lng("last_play_time", 0L),
+            lastPlayTimeMs = syncedLastPlayMs.takeIf { it > 0L } ?: data.lng("last_play_time", 0L),
             isDash = isDash
         )
     }
@@ -546,6 +553,20 @@ class SocialRepository @Inject constructor(
         items to nextOffset
     }
 
+    suspend fun getUserDynamics(mid: Long, offset: String = ""): Result<Pair<List<DynamicItem>, String>> = bgCatching {
+        val data = api.getUserDynamics(hostMid = mid, offset = offset).jsonObject.obj("data")
+            ?: return@bgCatching emptyList<DynamicItem>() to ""
+        val nextOffset = data.str("offset")
+        val items = data.arr("items").map { parseDynamic(it.jsonObject) }
+        items to nextOffset
+    }
+
+    suspend fun getDynamicDetail(dynamicId: String): Result<DynamicItem> = bgCatching {
+        val item = api.getDynamicDetail(dynamicId).jsonObject.obj("data")?.obj("item")
+            ?: error("动态不存在")
+        parseDynamic(item)
+    }
+
     suspend fun sendDynamic(content: String): Result<Unit> = bgCatching {
         api.sendTextDynamic(content = content, csrf = prefs.current().csrf)
     }
@@ -707,19 +728,27 @@ class SocialRepository @Inject constructor(
         }
 
         val opusObj = major?.obj("opus")
+        val articleObj = major?.obj("article")
         val opusTitle = opusObj?.str("title").orEmpty().takeUnless { it == "null" }.orEmpty()
+        val articleTitle = articleObj?.str("title").orEmpty()
+        val resolvedTitle = opusTitle.ifBlank { articleTitle }
+
         val opusImages = opusObj?.arr("pics")?.mapNotNull { it.jsonObject.str("url").takeIf(String::isNotBlank) }.orEmpty()
         val drawImages = major?.obj("draw")?.arr("items")?.mapNotNull { it.jsonObject.str("src").takeIf(String::isNotBlank) }.orEmpty()
+        val articleImages = articleObj?.arr("covers")?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf(String::isNotBlank) }.orEmpty()
 
-        // 参考哔哩终端 DynamicApi：优先从 rich_text_nodes 提取正文，再回退 desc.text / opus.summary
+        // 参考哔哩终端 DynamicApi：依次兼容 desc、opus.summary、article.desc 与 topic
         val descText = extractRichNodesText(dynamic?.obj("desc")?.arr("rich_text_nodes"))
             .ifBlank { dynamic?.obj("desc")?.str("text").orEmpty() }
         val opusText = extractRichNodesText(opusObj?.obj("summary")?.arr("rich_text_nodes"))
             .ifBlank { opusObj?.obj("summary")?.str("text").orEmpty() }
+        val articleDesc = articleObj?.str("desc").orEmpty()
+        val topicName = dynamic?.obj("topic")?.str("name").orEmpty()
+        val baseText = descText.ifBlank { opusText }.ifBlank { articleDesc }.ifBlank {
+            if (obj.str("type") == "DYNAMIC_TYPE_NONE") "[动态不存在]" else ""
+        }
         val resolvedText = FormatUtil.unescapeHtml(
-            descText.ifBlank { opusText }.ifBlank {
-                if (obj.str("type") == "DYNAMIC_TYPE_NONE") "[动态不存在]" else ""
-            }
+            if (topicName.isNotBlank() && !baseText.contains(topicName)) "#$topicName# $baseText".trim() else baseText
         )
 
         val forwardedItem = obj.obj("orig")?.let { parseDynamic(it) }
@@ -733,12 +762,16 @@ class SocialRepository @Inject constructor(
                 avatarUrl = author?.str("face").orEmpty()
             ),
             pubTimeText = author?.str("pub_time").orEmpty(),
-            title = FormatUtil.unescapeHtml(opusTitle),
+            title = FormatUtil.unescapeHtml(resolvedTitle),
             text = resolvedText,
-            images = opusImages.ifEmpty { drawImages },
+            images = opusImages.ifEmpty { drawImages }.ifEmpty { articleImages },
             linkedVideo = linkedVideo,
             forwarded = forwardedItem,
-            opusId = if (majorType == "MAJOR_TYPE_OPUS") obj.str("id_str").toLongOrNull() ?: 0L else 0L,
+            opusId = when (majorType) {
+                "MAJOR_TYPE_OPUS" -> obj.str("id_str").toLongOrNull() ?: 0L
+                "MAJOR_TYPE_ARTICLE" -> articleObj?.lng("id") ?: 0L
+                else -> 0L
+            },
             commentId = obj.obj("basic")?.str("comment_id_str")?.toLongOrNull() ?: 0L,
             commentType = obj.obj("basic")?.int("comment_type", 17) ?: 17,
             likeCount = stat?.obj("like")?.int("count") ?: 0,
@@ -814,6 +847,23 @@ class UserRepository @Inject constructor(
                 viewText = "${FormatUtil.toWan(o.lng("play"))}观看",
                 coverUrl = o.str("pic"),
                 durationText = o.str("length")
+            )
+        }.orEmpty()
+    }
+
+    suspend fun getUserArticles(mid: Long, page: Int = 1): Result<List<ArticleCard>> = bgCatching {
+        api.getUserArticles(mid, page).jsonObject.obj("data")?.arr("articles")?.map { el ->
+            val o = el.jsonObject
+            val stats = o.obj("stats")
+            val author = o.obj("author")
+            ArticleCard(
+                id = o.lng("id"),
+                title = FormatUtil.unescapeHtml(o.str("title")),
+                authorName = author?.str("name").orEmpty(),
+                viewText = "${FormatUtil.toWan(stats?.lng("view") ?: 0L)}阅读",
+                coverUrl = o.str("banner_url").ifBlank {
+                    o.arr("image_urls").firstOrNull()?.jsonPrimitive?.contentOrNull.orEmpty()
+                }
             )
         }.orEmpty()
     }
@@ -997,19 +1047,68 @@ class MessageRepository @Inject constructor(
             "like" -> api.getLikeNotices()
             else -> api.getReplyNotices()
         }
-        val items = raw.jsonObject.obj("data")?.arr("items") ?: return@bgCatching emptyList()
-        items.map { el ->
+        val data = raw.jsonObject.obj("data") ?: return@bgCatching emptyList()
+        val rawItems = if (kind == "like") {
+            val latest = data.obj("latest")?.arr("items").orEmpty()
+            val total = data.obj("total")?.arr("items").orEmpty()
+            (latest + total).distinctBy { it.jsonObject.lng("id") }
+        } else {
+            data.arr("items")
+        }
+        val bvRegex = Regex("BV[0-9A-Za-z]{10}")
+        val avRegex = Regex("(?:video/av|bilibili://video/)(\\d+)")
+        val rootIdRegex = Regex("comment_root_id=(\\d+)")
+
+        rawItems.map { el ->
             val o = el.jsonObject
-            val user = o.obj("user") ?: o.arr("users").firstOrNull()?.jsonObject
+            val usersArr = o.arr("users")
+            val user = o.obj("user") ?: usersArr.firstOrNull()?.jsonObject
             val item = o.obj("item")
+            val uri = item?.str("uri").orEmpty()
+            val nativeUri = item?.str("native_uri").orEmpty()
+            val itemType = item?.str("type").orEmpty()
+            val businessId = item?.int("business_id") ?: 0
+            val parsedBvid = bvRegex.find(uri)?.value ?: bvRegex.find(nativeUri)?.value.orEmpty()
+            val parsedAid = avRegex.find(nativeUri)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                ?: avRegex.find(uri)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                ?: 0L
+            val uriRootId = rootIdRegex.find(nativeUri)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+
+            val subjectId = item?.lng("subject_id")?.takeIf { it > 0L }
+                ?: parsedAid.takeIf { it > 0L }
+                ?: if (itemType == "video") item?.lng("item_id") ?: 0L else 0L
+            val rootRpid = item?.lng("root_id")?.takeIf { it > 0L }
+                ?: uriRootId.takeIf { it > 0L }
+                ?: item?.lng("source_id")?.takeIf { it > 0L && (itemType == "reply" || kind != "like") }
+                ?: if (kind == "like" && itemType == "reply") item?.lng("item_id") ?: 0L else 0L
+            val replyType = businessId.takeIf { it > 0 }
+                ?: if (parsedAid > 0L || parsedBvid.isNotBlank()) 1 else 0
+
+            val counts = o.int("counts")
+            val baseName = user?.str("nickname").orEmpty()
+            val displayName = if (kind == "like" && counts > 1 && baseName.isNotBlank()) {
+                "${baseName} 等${counts}人赞了"
+            } else {
+                baseName
+            }
+            val ts = o.lng("reply_time").takeIf { it > 0L }
+                ?: o.lng("at_time").takeIf { it > 0L }
+                ?: o.lng("like_time")
+
             NoticeItem(
                 id = o.lng("id"),
                 mid = user?.lng("mid") ?: 0L,
-                userName = user?.str("nickname").orEmpty(),
+                userName = displayName,
                 avatarUrl = user?.str("avatar").orEmpty(),
                 title = item?.str("title").orEmpty(),
-                content = item?.str("source_content").orEmpty(),
-                timeText = FormatUtil.formatReplyTime(o.lng("reply_time").takeIf { it > 0 } ?: o.lng("like_time"))
+                content = item?.str("source_content").orEmpty().ifBlank { item?.str("title").orEmpty() },
+                timeText = if (ts > 0L) FormatUtil.formatReplyTime(ts) else "",
+                subjectId = subjectId,
+                rootRpid = rootRpid,
+                replyType = replyType,
+                targetAid = parsedAid.takeIf { it > 0L } ?: if (itemType == "video") subjectId else 0L,
+                targetBvid = parsedBvid,
+                itemType = itemType
             )
         }
     }
@@ -1046,18 +1145,60 @@ class MessageRepository @Inject constructor(
             rawList.forEach { add(it.lng("sender_uid")) }
         }
         val userMap = fetchUserBriefMap(uids)
+        val bvRegex = Regex("BV[0-9A-Za-z]{10}")
         rawList.map { o ->
             val senderUid = o.lng("sender_uid")
             val user = userMap[senderUid]
+            val msgType = o.int("msg_type", 1)
+            val rawContent = o.str("content")
+            val parsedText = parsePrivateMsgPreview(msgType, rawContent)
+            val linkedVideo = parsePrivateMsgVideo(msgType, rawContent, parsedText, bvRegex)
+            val imageUrl = if (msgType == 2 && rawContent.startsWith("{")) {
+                runCatching { Json.parseToJsonElement(rawContent).jsonObject.str("url") }.getOrDefault("")
+            } else ""
             PrivateMessage(
                 msgKey = o.lng("msg_key"),
                 senderUid = senderUid,
                 senderName = user?.first?.takeIf { it.isNotBlank() } ?: "UID $senderUid",
                 senderAvatarUrl = user?.second.orEmpty(),
-                content = parsePrivateMsgPreview(o.int("msg_type", 1), o.str("content")),
-                timestamp = o.lng("timestamp")
+                content = parsedText,
+                timestamp = o.lng("timestamp"),
+                linkedVideo = linkedVideo,
+                imageUrl = imageUrl
             )
         }.reversed()
+    }
+
+    private fun parsePrivateMsgVideo(
+        msgType: Int,
+        rawContent: String,
+        parsedText: String,
+        bvRegex: Regex
+    ): VideoCard? {
+        if (rawContent.startsWith("{") && rawContent.endsWith("}")) {
+            val obj = runCatching { Json.parseToJsonElement(rawContent).jsonObject }.getOrNull()
+            if (obj != null) {
+                val bvid = obj.str("bvid")
+                val id = obj.lng("id")
+                val source = obj.int("source")
+                val thumb = obj.str("thumb").ifBlank { obj.str("cover") }
+                val title = obj.str("title")
+                if (msgType == 7 || source == 5 || bvid.isNotBlank() || (id > 0L && thumb.isNotBlank() && title.isNotBlank())) {
+                    return VideoCard(
+                        aid = id,
+                        bvid = bvid,
+                        title = title.ifBlank { bvid.ifBlank { "av$id" } },
+                        upName = obj.str("author"),
+                        coverUrl = thumb
+                    )
+                }
+            }
+        }
+        val bvMatch = bvRegex.find(parsedText)?.value
+        if (!bvMatch.isNullOrBlank()) {
+            return VideoCard(bvid = bvMatch, title = bvMatch)
+        }
+        return null
     }
 
     private suspend fun fetchUserBriefMap(uids: Collection<Long>): Map<Long, Pair<String, String>> {

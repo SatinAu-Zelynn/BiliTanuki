@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -18,10 +19,12 @@ import cn.satinau.bilitanuki.core.datastore.AppPreferencesRepository
 import cn.satinau.bilitanuki.core.util.FormatUtil
 import cn.satinau.bilitanuki.data.repository.AuthRepository
 import cn.satinau.bilitanuki.data.repository.DownloadRepository
+import cn.satinau.bilitanuki.data.repository.SocialRepository
 import cn.satinau.bilitanuki.data.repository.UserRepository
 import cn.satinau.bilitanuki.model.*
 import cn.satinau.bilitanuki.ui.components.*
 import cn.satinau.bilitanuki.ui.navigation.WearRoutes
+import cn.satinau.bilitanuki.ui.screens.social.DynamicFeedCard
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -32,12 +35,16 @@ enum class UserListMode { HISTORY, WATCH_LATER, BANGUMI, FAVORITE }
 @HiltViewModel
 class UserCenterViewModel @Inject constructor(
     private val userRepo: UserRepository,
+    private val socialRepo: SocialRepository,
     private val authRepo: AuthRepository,
     private val prefsRepo: AppPreferencesRepository
 ) : ViewModel() {
     val myMid = prefsRepo.preferencesFlow.map { it.mid }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
     val userProfile = MutableStateFlow<UserSummary?>(null)
+    val dynamics = MutableStateFlow<List<DynamicItem>>(emptyList())
     val videos = MutableStateFlow<List<VideoCard>>(emptyList())
+    val articles = MutableStateFlow<List<ArticleCard>>(emptyList())
+    val selectedProfileTab = MutableStateFlow(0) // 0=动态, 1=视频, 2=专栏
     val followings = MutableStateFlow<List<UserSummary>>(emptyList())
     val folders = MutableStateFlow<List<FavoriteFolder>>(emptyList())
     val medals = MutableStateFlow<List<MedalInfo>>(emptyList())
@@ -49,7 +56,9 @@ class UserCenterViewModel @Inject constructor(
     fun loadProfile(mid: Long) = viewModelScope.launch {
         loading.value = true
         userRepo.getUserInfo(mid).onSuccess { userProfile.value = it }
-        userRepo.getUserVideos(mid).onSuccess { videos.value = it }
+        launch { socialRepo.getUserDynamics(mid).onSuccess { (list, _) -> dynamics.value = list } }
+        launch { userRepo.getUserVideos(mid).onSuccess { videos.value = it } }
+        launch { userRepo.getUserArticles(mid).onSuccess { articles.value = it } }
         loading.value = false
     }
 
@@ -210,18 +219,24 @@ fun MySpaceScreen(
 fun UserProfileScreen(
     mid: Long,
     onOpenVideo: (VideoCard) -> Unit,
+    onOpenDynamicDetail: (String) -> Unit = {},
+    onOpenOpus: (Long) -> Unit = {},
     viewModel: UserCenterViewModel = hiltViewModel()
 ) {
     val myMid by viewModel.myMid.collectAsStateWithLifecycle()
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val dynamics by viewModel.dynamics.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
+    val articles by viewModel.articles.collectAsStateWithLifecycle()
+    val selectedTab by viewModel.selectedProfileTab.collectAsStateWithLifecycle()
     LaunchedEffect(mid) { viewModel.loadProfile(mid) }
 
     BiliListScreen(title = "UP主主页") { spec ->
         profile?.let { u ->
             item {
+                var signExpanded by remember(u.mid) { mutableStateOf(false) }
                 Card(
-                    onClick = {},
+                    onClick = { if (u.sign.isNotBlank()) signExpanded = !signExpanded },
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = remember(spec) { SurfaceTransformation(spec) }
                 ) {
@@ -250,8 +265,8 @@ fun UserProfileScreen(
                                 text = "粉丝 ${FormatUtil.toWan(u.followerCount)}" + if (u.sign.isNotBlank()) " · ${u.sign}" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                maxLines = if (signExpanded) Int.MAX_VALUE else 2,
+                                overflow = if (signExpanded) TextOverflow.Clip else TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -268,8 +283,89 @@ fun UserProfileScreen(
                 }
             }
         }
-        items(videos, key = { it.bvid.ifBlank { it.aid.toString() } }) { v ->
-            VideoMd3eCard(video = v, transformationSpec = spec) { onOpenVideo(v) }
+        item {
+            Card(
+                onClick = {},
+                colors = CardDefaults.cardColors(
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                contentPadding = PaddingValues(vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                transformation = remember(spec) { SurfaceTransformation(spec) }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                ) {
+                    listOf(0 to "动态", 1 to "视频", 2 to "专栏").forEach { (idx, label) ->
+                        CompactButton(
+                            onClick = { viewModel.selectedProfileTab.value = idx },
+                            colors = if (selectedTab == idx) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+        when (selectedTab) {
+            0 -> {
+                if (dynamics.isEmpty()) {
+                    item {
+                        Text(
+                            text = "暂无动态",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    items(dynamics, key = { it.id }) { dyn ->
+                        DynamicFeedCard(
+                            dyn = dyn,
+                            transformationSpec = spec,
+                            onOpenDynamicDetail = onOpenDynamicDetail,
+                            onOpenVideo = onOpenVideo,
+                            onOpenUser = {}
+                        )
+                    }
+                }
+            }
+            1 -> {
+                if (videos.isEmpty()) {
+                    item {
+                        Text(
+                            text = "暂无视频投稿",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    items(videos, key = { it.bvid.ifBlank { it.aid.toString() } }) { v ->
+                        VideoMd3eCard(video = v, transformationSpec = spec) { onOpenVideo(v) }
+                    }
+                }
+            }
+            else -> {
+                if (articles.isEmpty()) {
+                    item {
+                        Text(
+                            text = "暂无专栏投稿",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    items(articles, key = { it.id }) { art ->
+                        TitleCard(
+                            onClick = { onOpenOpus(art.id) },
+                            title = { Text(art.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            subtitle = { Text(art.viewText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = remember(spec) { SurfaceTransformation(spec) }
+                        )
+                    }
+                }
+            }
         }
     }
 }

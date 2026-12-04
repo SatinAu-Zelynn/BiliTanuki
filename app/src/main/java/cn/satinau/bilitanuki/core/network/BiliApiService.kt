@@ -143,6 +143,12 @@ interface BiliApiService {
         @Query("fnval") fnval: Int = 16
     ): JsonElement
 
+    @GET("https://api.bilibili.com/x/player/wbi/v2")
+    suspend fun getPlayerV2Info(
+        @Query("aid") aid: Long,
+        @Query("cid") cid: Long
+    ): JsonElement
+
     @FormUrlEncoded
     @POST("https://api.bilibili.com/x/v2/history/report")
     suspend fun reportPlayProgress(
@@ -238,7 +244,17 @@ interface BiliApiService {
     @GET("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all")
     suspend fun getDynamicFeed(
         @Query("type") type: String = "all",
-        @Query("offset") offset: String = ""
+        @Query("offset") offset: String = "",
+        @Query("features") features: String = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion"
+    ): JsonElement
+
+    @GET("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space")
+    suspend fun getUserDynamics(
+        @Query("host_mid") hostMid: Long,
+        @Query("offset") offset: String = "",
+        @Query("platform") platform: String = "web",
+        @Query("web_location") webLocation: String = "333.1387",
+        @Query("features") features: String = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion"
     ): JsonElement
 
     @GET("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all/update")
@@ -248,7 +264,11 @@ interface BiliApiService {
     ): JsonElement
 
     @GET("https://api.bilibili.com/x/polymer/web-dynamic/v1/detail")
-    suspend fun getDynamicDetail(@Query("id") dynamicId: String): JsonElement
+    suspend fun getDynamicDetail(
+        @Query("id") dynamicId: String,
+        @Query("timezone_offset") timezoneOffset: Int = -480,
+        @Query("features") features: String = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion"
+    ): JsonElement
 
     @FormUrlEncoded
     @POST("https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/create")
@@ -343,6 +363,14 @@ interface BiliApiService {
         @Query("mid") mid: Long,
         @Query("pn") page: Int = 1,
         @Query("ps") pageSize: Int = 15
+    ): JsonElement
+
+    @GET("https://api.bilibili.com/x/space/wbi/article")
+    suspend fun getUserArticles(
+        @Query("mid") mid: Long,
+        @Query("pn") page: Int = 1,
+        @Query("ps") pageSize: Int = 20,
+        @Query("order") order: String = "pubdate"
     ): JsonElement
 
     @FormUrlEncoded

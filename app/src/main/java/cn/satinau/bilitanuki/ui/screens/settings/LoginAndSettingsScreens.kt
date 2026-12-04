@@ -3,6 +3,7 @@ package cn.satinau.bilitanuki.ui.screens.settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -10,23 +11,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.itemsIndexed
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.*
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import cn.satinau.bilitanuki.BuildConfig
+import cn.satinau.bilitanuki.R
 import cn.satinau.bilitanuki.core.datastore.AppPreferencesRepository
 import cn.satinau.bilitanuki.core.datastore.UserPreferences
 import cn.satinau.bilitanuki.core.util.CrashHandler
 import cn.satinau.bilitanuki.core.util.QrCodeGenerator
 import cn.satinau.bilitanuki.data.repository.AuthRepository
+import cn.satinau.bilitanuki.data.repository.UserRepository
+import cn.satinau.bilitanuki.model.UserSummary
 import cn.satinau.bilitanuki.ui.components.BiliIcons
+import cn.satinau.bilitanuki.ui.components.BiliLevelBadge
 import cn.satinau.bilitanuki.ui.components.BiliListScreen
+import cn.satinau.bilitanuki.ui.components.BiliUserAvatar
 import cn.satinau.bilitanuki.ui.components.WearRemoteInputButton
 import cn.satinau.bilitanuki.ui.navigation.WearRoutes
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -152,9 +167,16 @@ fun SpecialLoginScreen(onSuccess: () -> Unit, viewModel: LoginViewModel = hiltVi
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val prefsRepo: AppPreferencesRepository,
+    private val userRepo: UserRepository,
     val crashHandler: CrashHandler
 ) : ViewModel() {
     val prefs = prefsRepo.preferencesFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+    val authorProfile = MutableStateFlow<UserSummary?>(null)
+
+    fun loadAuthor(mid: Long = 1502522588L) = viewModelScope.launch {
+        if (authorProfile.value != null) return@launch
+        userRepo.getUserInfo(mid).onSuccess { authorProfile.value = it }
+    }
 
     fun setBool(key: String, value: Boolean) = viewModelScope.launch { prefsRepo.updateBoolean(key, value) }
     fun setInt(key: String, value: Int) = viewModelScope.launch { prefsRepo.updateInt(key, value) }
@@ -245,12 +267,26 @@ fun SettingsMenuSortScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         }
         item { ListSubHeader { Text("点击上移菜单顺序") } }
         itemsIndexed(prefs.menuSortOrder) { idx, key ->
+            val label = when (key) {
+                "recommend" -> "推荐"
+                "popular" -> "热门"
+                "precious" -> "入站必刷"
+                "ranking" -> "全站排行榜"
+                "live" -> "直播"
+                "timeline" -> "番剧时间线"
+                "search" -> "搜索"
+                "dynamic" -> "动态"
+                "myspace" -> "我的空间"
+                "message" -> "消息中心"
+                "local" -> "离线缓存"
+                else -> key
+            }
             Button(
                 onClick = { viewModel.moveMenuItem(idx, -1) },
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) },
                 colors = ButtonDefaults.filledTonalButtonColors(),
-                label = { Text("${idx + 1}. $key") }
+                label = { Text("${idx + 1}. $label") }
             )
         }
     }
@@ -333,46 +369,133 @@ fun SettingsPrefScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     }
 }
 
+private const val APP_AUTHOR_UID = 1502522588L
+
 @Composable
 fun SettingsAboutScreen(
     onOpenCrashLog: () -> Unit,
-    onOpenTutorial: () -> Unit
+    onOpenUser: (Long) -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel()
 ) {
-    BiliListScreen(title = "关于 BiliTanuki") { spec ->
-        item {
-            TitleCard(
-                onClick = {},
-                title = { Text("BiliTanuki") },
-                subtitle = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("比狸比狸会一直热爱货币和战争！")
+    val context = LocalContext.current
+    val appIconBitmap = remember(context) {
+        runCatching {
+            context.packageManager.getApplicationIcon(context.applicationInfo)
+                .toBitmap(width = 144, height = 144)
+                .asImageBitmap()
+        }.getOrNull()
+    }
+    val author by viewModel.authorProfile.collectAsStateWithLifecycle()
+    val columnState = rememberTransformingLazyColumnState()
+    val spec = rememberTransformationSpec()
+
+    LaunchedEffect(Unit) { viewModel.loadAuthor(APP_AUTHOR_UID) }
+
+    ScreenScaffold(scrollState = columnState) { contentPadding ->
+        TransformingLazyColumn(
+            state = columnState,
+            contentPadding = contentPadding,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "about_app_header") {
+                Card(
+                    onClick = {},
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) }
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (appIconBitmap != null) {
+                            Image(
+                                bitmap = appIconBitmap,
+                                contentDescription = "BiliTanuki",
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                        Text(
+                            text = "BiliTanuki",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "比狸比狸会一直热爱货币和战争！",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                         Text(
                             text = "版本 ${BuildConfig.VERSION_NAME}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
                     }
-                },
-                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                transformation = remember(spec) { SurfaceTransformation(spec) }
-            )
-        }
-        item {
-            Button(
-                onClick = onOpenTutorial,
-                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                transformation = remember(spec) { SurfaceTransformation(spec) },
-                label = { Text("使用教程与手势说明") }
-            )
-        }
-        item {
-            Button(
-                onClick = onOpenCrashLog,
-                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                transformation = remember(spec) { SurfaceTransformation(spec) },
-                colors = ButtonDefaults.filledTonalButtonColors(),
-                label = { Text("查看崩溃诊断日志") }
-            )
+                }
+            }
+            item(key = "about_author") {
+                val authorName = author?.name?.takeIf { it.isNotBlank() } ?: "UID $APP_AUTHOR_UID"
+                Card(
+                    onClick = { onOpenUser(APP_AUTHOR_UID) },
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BiliUserAvatar(
+                            avatarUrl = author?.avatarUrl.orEmpty(),
+                            name = authorName,
+                            size = 34.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = authorName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                author?.let {
+                                    BiliLevelBadge(level = it.level, isSeniorMember = it.isSeniorMember, height = 14.dp)
+                                }
+                            }
+                            Text(
+                                text = "软件作者 · 点击查看主页",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "about_crash_log") {
+                Button(
+                    onClick = onOpenCrashLog,
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) },
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                    label = { Text("查看崩溃诊断日志") }
+                )
+            }
         }
     }
 }

@@ -1,6 +1,9 @@
 package cn.satinau.bilitanuki.player
 
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
@@ -18,15 +21,21 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionToken
+import cn.satinau.bilitanuki.MainActivity
 import cn.satinau.bilitanuki.model.DanmakuItem
 import cn.satinau.bilitanuki.model.PlayStreamInfo
 import okhttp3.OkHttpClient
@@ -41,19 +50,108 @@ class BiliPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this).build()
-        mediaSession = MediaSession.Builder(this, player).build()
+        instance = this
+        ensureSession(sharedPlayer ?: createSharedPlayer(applicationContext))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        sharedPlayer?.let { ensureSession(it) }
+        return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
+    private fun ensureSession(player: ExoPlayer) {
+        val current = mediaSession
+        if (current != null && current.player === player) {
+            addSession(current)
+            return
+        }
+        current?.let {
+            removeSession(it)
+            it.release()
+        }
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val created = MediaSession.Builder(this, player)
+            .setSessionActivity(pendingIntent)
+            .build()
+        mediaSession = created
+        addSession(created)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
-        mediaSession?.run {
-            player.release()
-            release()
+        instance = null
+        mediaSession?.let {
+            removeSession(it)
+            it.release()
         }
         mediaSession = null
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        private var instance: BiliPlaybackService? = null
+
+        @Volatile
+        var sharedPlayer: ExoPlayer? = null
+            private set
+
+        @Volatile
+        private var controllerBound = false
+
+        @OptIn(UnstableApi::class)
+        fun getOrCreatePlayer(context: Context): ExoPlayer {
+            val existing = sharedPlayer
+            if (existing != null) return existing
+            return createSharedPlayer(context.applicationContext)
+        }
+
+        @OptIn(UnstableApi::class)
+        private fun createSharedPlayer(appContext: Context): ExoPlayer {
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+            return ExoPlayer.Builder(appContext)
+                .setAudioAttributes(audioAttrs, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+                .also { sharedPlayer = it }
+        }
+
+        fun bindToSystemMediaSession(context: Context, player: ExoPlayer) {
+            val appCtx = context.applicationContext
+            sharedPlayer = player
+            instance?.ensureSession(player)
+            runCatching {
+                appCtx.startService(Intent(appCtx, BiliPlaybackService::class.java))
+            }
+            if (!controllerBound) {
+                controllerBound = true
+                runCatching {
+                    val token = SessionToken(appCtx, ComponentName(appCtx, BiliPlaybackService::class.java))
+                    MediaController.Builder(appCtx, token).buildAsync()
+                }.onFailure {
+                    controllerBound = false
+                }
+            }
+        }
     }
 }
 
@@ -65,33 +163,43 @@ object BiliExoPlayerFactory {
         stream: PlayStreamInfo,
         audioOnly: Boolean = false
     ): ExoPlayer {
-        val player = ExoPlayer.Builder(context).build()
+        val player = BiliPlaybackService.getOrCreatePlayer(context)
         val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+        val metadata = MediaMetadata.Builder()
+            .setTitle(stream.title)
+            .setDisplayTitle(stream.title)
+            .setArtist("BiliTanuki")
+            .build()
+
+        fun buildItem(uri: Uri): MediaItem = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
 
         when {
             stream.isLocal -> {
-                player.setMediaItem(MediaItem.fromUri(Uri.parse(stream.videoUrl)))
+                player.setMediaItem(buildItem(Uri.parse(stream.videoUrl)))
             }
             stream.isLive -> {
                 val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(stream.videoUrl))
+                    .createMediaSource(buildItem(Uri.parse(stream.videoUrl)))
                 player.setMediaSource(hlsSource)
             }
             audioOnly && stream.audioUrl.isNotBlank() -> {
                 val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(stream.audioUrl))
+                    .createMediaSource(buildItem(Uri.parse(stream.audioUrl)))
                 player.setMediaSource(audioSource)
             }
             stream.isDash && stream.audioUrl.isNotBlank() -> {
                 val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(stream.videoUrl))
+                    .createMediaSource(buildItem(Uri.parse(stream.videoUrl)))
                 val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(stream.audioUrl))
+                    .createMediaSource(buildItem(Uri.parse(stream.audioUrl)))
                 player.setMediaSource(MergingMediaSource(videoSource, audioSource))
             }
             else -> {
                 val progressive = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(stream.videoUrl))
+                    .createMediaSource(buildItem(Uri.parse(stream.videoUrl)))
                 player.setMediaSource(progressive)
             }
         }
@@ -101,6 +209,7 @@ object BiliExoPlayerFactory {
         }
         player.prepare()
         player.playWhenReady = true
+        BiliPlaybackService.bindToSystemMediaSession(context, player)
         return player
     }
 }

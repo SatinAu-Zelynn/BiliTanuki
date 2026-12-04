@@ -3,6 +3,7 @@ package cn.satinau.bilitanuki.ui.navigation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.navigation.NavType
@@ -50,6 +51,7 @@ object WearRoutes {
     fun replyDetail(oid: Long, type: Int, rootRpid: Long, upMid: Long = 0L) =
         "reply_detail/$oid/$type/$rootRpid?upMid=$upMid"
     fun userInfo(mid: Long) = "user_info/$mid"
+    fun dynamicDetail(dynamicId: String) = "dynamic_detail/${android.net.Uri.encode(dynamicId)}"
     fun opusDetail(opusId: Long) = "opus/$opusId"
     fun favoriteVideos(mediaId: Long, title: String) = "fav_videos/$mediaId?title=${android.net.Uri.encode(title)}"
     fun addFavorite(aid: Long) = "add_fav/$aid"
@@ -152,9 +154,14 @@ fun BiliWearApp(
             ) { backStack ->
                 val aid = backStack.arguments?.getString("aid")?.toLongOrNull() ?: 0L
                 val bvid = backStack.arguments?.getString("bvid").orEmpty()
+                val favouredResult by backStack.savedStateHandle
+                    .getStateFlow<Boolean?>("favoured_result", null)
+                    .collectAsStateWithLifecycle()
                 VideoInfoScreen(
                     aid = aid,
                     bvid = bvid,
+                    favouredResult = favouredResult,
+                    onFavouredResultConsumed = { backStack.savedStateHandle["favoured_result"] = null },
                     onPlay = { a, bv, cid, title -> navController.navigate(WearRoutes.player(a, bv, cid, title)) },
                     onOpenReplies = { oid, upMid -> navController.navigate(WearRoutes.replies(oid, 1, upMid)) },
                     onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) },
@@ -249,7 +256,16 @@ fun BiliWearApp(
             composable(WearRoutes.DYNAMIC) {
                 DynamicFeedScreen(
                     onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) },
-                    onOpenReplies = { oid, type -> navController.navigate(WearRoutes.replies(oid, type)) },
+                    onOpenDynamicDetail = { id -> navController.navigate(WearRoutes.dynamicDetail(id)) },
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
+                )
+            }
+            composable("dynamic_detail/{dynamicId}") { backStack ->
+                val dynamicId = android.net.Uri.decode(backStack.arguments?.getString("dynamicId").orEmpty())
+                DynamicDetailScreen(
+                    dynamicId = dynamicId,
+                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) },
+                    onOpenReplies = { oid, type, upMid -> navController.navigate(WearRoutes.replies(oid, type, upMid)) },
                     onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) },
                     onOpenOpus = { id -> navController.navigate(WearRoutes.opusDetail(id)) }
                 )
@@ -272,14 +288,18 @@ fun BiliWearApp(
             composable("notices/{kind}") { backStack ->
                 NoticeListScreen(
                     kind = backStack.arguments?.getString("kind") ?: "reply",
-                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) },
+                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) },
+                    onOpenReplies = { oid, type -> navController.navigate(WearRoutes.replies(oid, type, 0L)) },
+                    onOpenReplyDetail = { oid, type, rootRpid -> navController.navigate(WearRoutes.replyDetail(oid, type, rootRpid, 0L)) }
                 )
             }
             composable("pm_chat/{talkerId}") { backStack ->
                 val talkerId = backStack.arguments?.getString("talkerId")?.toLongOrNull() ?: 0L
                 PrivateChatScreen(
                     talkerId = talkerId,
-                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) },
+                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) }
                 )
             }
 
@@ -291,7 +311,9 @@ fun BiliWearApp(
                 val mid = backStack.arguments?.getString("mid")?.toLongOrNull() ?: 0L
                 UserProfileScreen(
                     mid = mid,
-                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) }
+                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) },
+                    onOpenDynamicDetail = { id -> navController.navigate(WearRoutes.dynamicDetail(id)) },
+                    onOpenOpus = { id -> navController.navigate(WearRoutes.opusDetail(id)) }
                 )
             }
             composable("history") {
@@ -343,7 +365,13 @@ fun BiliWearApp(
             }
             composable("add_fav/{aid}") { backStack ->
                 val aid = backStack.arguments?.getString("aid")?.toLongOrNull() ?: 0L
-                AddFavoriteScreen(aid = aid, onDone = { navController.popBackStack() })
+                AddFavoriteScreen(
+                    aid = aid,
+                    onDone = { isFavoured ->
+                        navController.previousBackStackEntry?.savedStateHandle?.set("favoured_result", isFavoured)
+                        navController.popBackStack()
+                    }
+                )
             }
             composable("medal_wall/{mid}") { backStack ->
                 MedalWallScreen(mid = backStack.arguments?.getString("mid")?.toLongOrNull() ?: 0L)
@@ -378,7 +406,7 @@ fun BiliWearApp(
             composable(WearRoutes.SETTINGS_ABOUT) {
                 SettingsAboutScreen(
                     onOpenCrashLog = { navController.navigate(WearRoutes.CRASH_LOG) },
-                    onOpenTutorial = { navController.navigate(WearRoutes.TUTORIAL) }
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
                 )
             }
             composable(WearRoutes.CRASH_LOG) { CrashLogScreen() }

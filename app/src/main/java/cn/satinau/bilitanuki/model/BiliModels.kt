@@ -247,6 +247,15 @@ data class OpusDetail(
 )
 
 @Serializable
+data class ArticleCard(
+    val id: Long,
+    val title: String,
+    val authorName: String = "",
+    val viewText: String = "",
+    val coverUrl: String = ""
+)
+
+@Serializable
 data class LiveRoom(
     val roomId: Long,
     val title: String,
@@ -277,7 +286,13 @@ data class NoticeItem(
     val avatarUrl: String,
     val title: String,
     val content: String,
-    val timeText: String
+    val timeText: String,
+    val subjectId: Long = 0L,
+    val rootRpid: Long = 0L,
+    val replyType: Int = 0,
+    val targetAid: Long = 0L,
+    val targetBvid: String = "",
+    val itemType: String = ""
 )
 
 @Serializable
@@ -297,7 +312,9 @@ data class PrivateMessage(
     val senderName: String = "",
     val senderAvatarUrl: String = "",
     val content: String,
-    val timestamp: Long
+    val timestamp: Long,
+    val linkedVideo: VideoCard? = null,
+    val imageUrl: String = ""
 )
 
 @Serializable
