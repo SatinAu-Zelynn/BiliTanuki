@@ -45,7 +45,9 @@ data class UserSummary(
     val sign: String = "",
     val title: String = "", // 联合投稿角色
     val level: Int = 0,
+    val isSeniorMember: Boolean = false,
     val isVip: Boolean = false,
+    val vipNicknameColor: String = "",
     val followerCount: Long = 0L,
     val followingCount: Long = 0L,
     val isFollowed: Boolean = false
@@ -152,18 +154,53 @@ data class TimelineDay(
 )
 
 @Serializable
+data class ReplyEmote(
+    val key: String,
+    val url: String,
+    val size: Int = 1 // 1=小表情, 2=大表情
+)
+
+@Serializable
 data class ReplyItem(
     val rpid: Long,
     val oid: Long,
     val type: Int,
+    val root: Long = 0L,
+    val parent: Long = 0L,
     val author: UserSummary,
     val content: String,
     val pubTimeText: String,
+    val locationText: String = "",
     val likeCount: Int,
     val liked: Boolean = false,
     val replyCount: Int = 0,
+    val upLiked: Boolean = false,
+    val upReplied: Boolean = false,
+    val isTop: Boolean = false,
     val medalName: String = "",
-    val medalLevel: Int = 0
+    val medalLevel: Int = 0,
+    val emotes: List<ReplyEmote> = emptyList(),
+    val pictures: List<String> = emptyList(),
+    val atNameToMid: Map<String, Long> = emptyMap(),
+    val childReplies: List<ReplyItem> = emptyList()
+)
+
+@Serializable
+data class ReplyPageResult(
+    val replies: List<ReplyItem> = emptyList(),
+    val totalCount: Int = 0,
+    val upMid: Long = 0L,
+    val nextOffset: String = "",
+    val isEnd: Boolean = true
+)
+
+@Serializable
+data class SubReplyPageResult(
+    val rootReply: ReplyItem? = null,
+    val replies: List<ReplyItem> = emptyList(),
+    val totalCount: Int = 0,
+    val upMid: Long = 0L,
+    val isEnd: Boolean = true
 )
 
 @Serializable
@@ -185,9 +222,11 @@ data class DynamicItem(
     val type: String,
     val author: UserSummary,
     val pubTimeText: String,
+    val title: String = "",
     val text: String,
     val images: List<String> = emptyList(),
     val linkedVideo: VideoCard? = null,
+    val forwarded: DynamicItem? = null,
     val opusId: Long = 0L,
     val commentId: Long = 0L,
     val commentType: Int = 17,
@@ -213,6 +252,7 @@ data class LiveRoom(
     val title: String,
     val uname: String,
     val coverUrl: String,
+    val avatarUrl: String = "",
     val areaName: String = "",
     val onlineCount: Long = 0L,
     val isLiving: Boolean = true
@@ -232,6 +272,7 @@ data class MessageUnread(
 @Serializable
 data class NoticeItem(
     val id: Long,
+    val mid: Long = 0L,
     val userName: String,
     val avatarUrl: String,
     val title: String,
@@ -253,6 +294,8 @@ data class PrivateSession(
 data class PrivateMessage(
     val msgKey: Long,
     val senderUid: Long,
+    val senderName: String = "",
+    val senderAvatarUrl: String = "",
     val content: String,
     val timestamp: Long
 )

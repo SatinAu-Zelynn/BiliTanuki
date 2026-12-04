@@ -1,15 +1,19 @@
 package cn.satinau.bilitanuki.ui.screens.social
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -18,6 +22,7 @@ import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.material3.*
 import androidx.wear.compose.material3.lazy.transformedHeight
 import coil3.compose.AsyncImage
+import cn.satinau.bilitanuki.core.util.FormatUtil
 import cn.satinau.bilitanuki.data.repository.MessageRepository
 import cn.satinau.bilitanuki.data.repository.SocialRepository
 import cn.satinau.bilitanuki.model.*
@@ -67,13 +72,42 @@ fun LiveHomeScreen(
         onEdgeButtonClick = { viewModel.showFollowing.value = !showFollowing }
     ) { spec ->
         items(list, key = { it.roomId }) { room ->
-            TitleCard(
+            Card(
                 onClick = { onOpenLive(room) },
-                title = { Text(room.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                subtitle = { Text("${room.uname} · ${room.areaName}") },
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) }
-            )
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BiliUserAvatar(
+                        avatarUrl = room.avatarUrl.ifBlank { room.coverUrl },
+                        name = room.uname,
+                        size = 32.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = room.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = buildString {
+                                append(room.uname)
+                                if (room.areaName.isNotBlank()) append(" · ").append(room.areaName)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -83,6 +117,7 @@ fun LiveHomeScreen(
 class SearchViewModel @Inject constructor(private val repo: SocialRepository) : ViewModel() {
     val history = repo.observeSearchHistory().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val results = MutableStateFlow<List<VideoCard>>(emptyList())
+    val userResults = MutableStateFlow<List<UserSummary>>(emptyList())
     val searchType = MutableStateFlow("video")
     val currentQuery = MutableStateFlow("")
     val loading = MutableStateFlow(false)
@@ -90,7 +125,11 @@ class SearchViewModel @Inject constructor(private val repo: SocialRepository) : 
     fun search(keyword: String) = viewModelScope.launch {
         currentQuery.value = keyword
         loading.value = true
-        repo.searchVideos(keyword, searchType.value).onSuccess { results.value = it }
+        if (searchType.value == "bili_user") {
+            repo.searchUsers(keyword).onSuccess { userResults.value = it }
+        } else {
+            repo.searchVideos(keyword, searchType.value).onSuccess { results.value = it }
+        }
         loading.value = false
     }
 
@@ -100,10 +139,12 @@ class SearchViewModel @Inject constructor(private val repo: SocialRepository) : 
 @Composable
 fun SearchScreen(
     onOpenVideo: (VideoCard) -> Unit,
+    onOpenUser: (Long) -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel()
 ) {
     val history by viewModel.history.collectAsStateWithLifecycle()
     val results by viewModel.results.collectAsStateWithLifecycle()
+    val userResults by viewModel.userResults.collectAsStateWithLifecycle()
     val type by viewModel.searchType.collectAsStateWithLifecycle()
     val query by viewModel.currentQuery.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
@@ -120,7 +161,7 @@ fun SearchScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("video" to "视频", "media_bangumi" to "番剧", "article" to "专栏").forEach { (k, label) ->
+                listOf("video" to "视频", "media_bangumi" to "番剧", "bili_user" to "UP主").forEach { (k, label) ->
                     CompactButton(
                         onClick = {
                             viewModel.searchType.value = k
@@ -133,7 +174,33 @@ fun SearchScreen(
         }
         if (loading) {
             item { CircularProgressIndicator() }
-        } else if (results.isNotEmpty()) {
+        } else if (type == "bili_user" && userResults.isNotEmpty()) {
+            items(userResults, key = { it.mid }) { u ->
+                Card(
+                    onClick = { onOpenUser(u.mid) },
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BiliUserAvatar(avatarUrl = u.avatarUrl, name = u.name, size = 32.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(u.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = "${FormatUtil.toWan(u.followerCount)}粉丝" + if (u.sign.isNotBlank()) " · ${u.sign}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (type != "bili_user" && results.isNotEmpty()) {
             items(results, key = { it.bvid.ifBlank { it.aid.toString() + it.title } }) { video ->
                 VideoMd3eCard(video = video, transformationSpec = spec) { onOpenVideo(video) }
             }
@@ -145,7 +212,7 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = remember(spec) { SurfaceTransformation(spec) },
                     colors = ButtonDefaults.filledTonalButtonColors(),
-                    icon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                    icon = { Icon(BiliIcons.History, contentDescription = null) },
                     label = { Text(item.keyword) }
                 )
             }
@@ -214,31 +281,229 @@ fun DynamicFeedScreen(
                 )
             }
             items(items, key = { it.id }) { dyn ->
-                TitleCard(
+                Card(
                     onClick = {
                         when {
                             dyn.linkedVideo != null -> onOpenVideo(dyn.linkedVideo)
+                            dyn.forwarded?.linkedVideo != null -> onOpenVideo(dyn.forwarded.linkedVideo)
                             dyn.opusId > 0L -> onOpenOpus(dyn.opusId)
                             dyn.commentId > 0L -> onOpenReplies(dyn.commentId, dyn.commentType)
                             else -> onOpenUser(dyn.author.mid)
                         }
                     },
-                    title = { Text(dyn.author.name, maxLines = 1) },
-                    time = { Text(dyn.pubTimeText) },
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = remember(spec) { SurfaceTransformation(spec) }
                 ) {
-                    if (dyn.text.isNotBlank()) {
-                        Text(dyn.text, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BiliUserAvatar(
+                                avatarUrl = dyn.author.avatarUrl,
+                                name = dyn.author.name,
+                                size = 30.dp,
+                                onClick = { if (dyn.author.mid > 0L) onOpenUser(dyn.author.mid) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = dyn.author.name,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (dyn.pubTimeText.isNotBlank()) {
+                                    Text(
+                                        text = dyn.pubTimeText,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (dyn.title.isNotBlank()) {
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = dyn.title,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (dyn.text.isNotBlank()) {
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = dyn.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                lineHeight = 17.sp,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        dyn.linkedVideo?.let { v ->
+                            Spacer(Modifier.height(6.dp))
+                            DynamicVideoMiniCard(video = v, onClick = { onOpenVideo(v) })
+                        }
+                        if (dyn.images.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            DynamicImagePreview(images = dyn.images)
+                        }
+                        dyn.forwarded?.let { orig ->
+                            Spacer(Modifier.height(6.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (orig.author.name.isNotBlank()) {
+                                    Text(
+                                        text = "@${orig.author.name}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (orig.title.isNotBlank()) {
+                                    Text(
+                                        text = orig.title,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (orig.text.isNotBlank()) {
+                                    Text(
+                                        text = orig.text,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.sp,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                orig.linkedVideo?.let { ov ->
+                                    DynamicVideoMiniCard(video = ov, onClick = { onOpenVideo(ov) })
+                                }
+                                if (orig.images.isNotEmpty()) {
+                                    DynamicImagePreview(images = orig.images)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "赞 ${FormatUtil.toWan(dyn.likeCount.toLong())} · 评 ${FormatUtil.toWan(dyn.commentCount.toLong())}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    dyn.linkedVideo?.let { v ->
-                        Spacer(Modifier.height(4.dp))
-                        Text("[视频] ${v.title}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 2)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text("赞 ${dyn.likeCount} · 评 ${dyn.commentCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DynamicVideoMiniCard(
+    video: VideoCard,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (video.coverUrl.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(width = 64.dp, height = 42.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                AsyncImage(
+                    model = toWearThumbUrl(video.coverUrl, 192, 126),
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (video.durationText.isNotBlank()) {
+                    Text(
+                        text = video.durationText,
+                        fontSize = 9.sp,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xAA000000))
+                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                    )
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = video.title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (video.viewText.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = video.viewText,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DynamicImagePreview(images: List<String>) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(84.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+    ) {
+        AsyncImage(
+            model = toWearThumbUrl(images.first(), 320, 180),
+            contentDescription = "动态图片",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (images.size > 1) {
+            Text(
+                text = "共${images.size}张图",
+                fontSize = 10.sp,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            )
         }
     }
 }
@@ -256,7 +521,11 @@ class OpusViewModel @Inject constructor(private val repo: SocialRepository) : Vi
 }
 
 @Composable
-fun OpusDetailScreen(opusId: Long, viewModel: OpusViewModel = hiltViewModel()) {
+fun OpusDetailScreen(
+    opusId: Long,
+    onOpenUser: (Long) -> Unit = {},
+    viewModel: OpusViewModel = hiltViewModel()
+) {
     val detail by viewModel.detail.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
     LaunchedEffect(opusId) { viewModel.load(opusId) }
@@ -267,13 +536,27 @@ fun OpusDetailScreen(opusId: Long, viewModel: OpusViewModel = hiltViewModel()) {
     }
     val d = detail ?: return WearErrorBox("未找到图文内容") { viewModel.load(opusId) }
     BiliListScreen(title = d.title) { spec ->
-        item { ListSubHeader { Text("作者: ${d.author.name}") } }
+        item {
+            Card(
+                onClick = { if (d.author.mid > 0L) onOpenUser(d.author.mid) },
+                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                transformation = remember(spec) { SurfaceTransformation(spec) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BiliUserAvatar(avatarUrl = d.author.avatarUrl, name = d.author.name, size = 30.dp)
+                    Text(d.author.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
         items(d.paragraphs) { para ->
             Text(para, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
         }
         items(d.images) { img ->
             AsyncImage(
-                model = img,
+                model = toWearThumbUrl(img, 360, 240),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(12.dp))
@@ -346,44 +629,94 @@ fun MessageCenterScreen(
         if (sessions.isNotEmpty()) {
             item { ListSubHeader { Text("私信会话") } }
             items(sessions, key = { it.talkerId }) { s ->
-                TitleCard(
+                Card(
                     onClick = { onOpenPrivateChat(s.talkerId) },
-                    title = { Text(if (s.unreadCount > 0) "${s.name} (${s.unreadCount})" else s.name) },
-                    subtitle = { Text(s.lastMessage, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = remember(spec) { SurfaceTransformation(spec) }
-                )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BiliUserAvatar(avatarUrl = s.avatarUrl, name = s.name, size = 32.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (s.unreadCount > 0) "${s.name} (${s.unreadCount})" else s.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (s.lastMessage.isNotBlank()) {
+                                Text(
+                                    text = s.lastMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun NoticeListScreen(kind: String, viewModel: MessageViewModel = hiltViewModel()) {
+fun NoticeListScreen(
+    kind: String,
+    onOpenUser: (Long) -> Unit = {},
+    viewModel: MessageViewModel = hiltViewModel()
+) {
     val list by viewModel.notices.collectAsStateWithLifecycle()
     LaunchedEffect(kind) { viewModel.loadNotices(kind) }
 
     BiliListScreen(title = when (kind) { "at" -> "@我的"; "like" -> "收到的赞"; else -> "回复我的" }) { spec ->
         items(list, key = { it.id }) { n ->
-            TitleCard(
-                onClick = {},
-                title = { Text(n.userName) },
-                time = { Text(n.timeText) },
+            Card(
+                onClick = { if (n.mid > 0L) onOpenUser(n.mid) },
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) }
             ) {
-                Text(n.content.ifBlank { n.title }, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BiliUserAvatar(
+                            avatarUrl = n.avatarUrl,
+                            name = n.userName,
+                            size = 28.dp,
+                            onClick = { if (n.mid > 0L) onOpenUser(n.mid) }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(n.userName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (n.timeText.isNotBlank()) {
+                                Text(n.timeText, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(n.content.ifBlank { n.title }, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
 }
 
 @Composable
-fun PrivateChatScreen(talkerId: Long, viewModel: MessageViewModel = hiltViewModel()) {
+fun PrivateChatScreen(
+    talkerId: Long,
+    onOpenUser: (Long) -> Unit = {},
+    viewModel: MessageViewModel = hiltViewModel()
+) {
     val msgs by viewModel.messages.collectAsStateWithLifecycle()
     LaunchedEffect(talkerId) { viewModel.loadChat(talkerId) }
 
-    BiliListScreen(title = "私信 UID $talkerId") { spec ->
+    val peerTitle = msgs.firstOrNull { it.senderUid == talkerId }?.senderName?.takeIf { it.isNotBlank() } ?: "私信 $talkerId"
+    BiliListScreen(title = peerTitle) { spec ->
         item {
             WearRemoteInputButton(
                 label = "发送私信",
@@ -394,13 +727,42 @@ fun PrivateChatScreen(talkerId: Long, viewModel: MessageViewModel = hiltViewMode
             )
         }
         items(msgs, key = { it.msgKey }) { m ->
-            TitleCard(
-                onClick = {},
-                title = { Text("UID ${m.senderUid}") },
+            Card(
+                onClick = { if (m.senderUid > 0L) onOpenUser(m.senderUid) },
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) }
             ) {
-                Text(m.content, style = MaterialTheme.typography.bodySmall)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BiliUserAvatar(
+                            avatarUrl = m.senderAvatarUrl,
+                            name = m.senderName,
+                            size = 26.dp,
+                            onClick = { if (m.senderUid > 0L) onOpenUser(m.senderUid) }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = m.senderName.ifBlank { "UID ${m.senderUid}" },
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (m.timestamp > 0L) {
+                                Text(
+                                    text = FormatUtil.formatReplyTime(m.timestamp),
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(m.content, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }

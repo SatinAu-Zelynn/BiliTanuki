@@ -2,10 +2,6 @@ package cn.satinau.bilitanuki.ui.screens.feed
 
 import android.app.Activity
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ExitToApp
-import androidx.compose.material.icons.automirrored.rounded.Login
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -113,19 +109,19 @@ fun MainMenuScreen(
 }
 
 private fun mapMenuKey(key: String, prefs: UserPreferences): MenuEntry? = when (key) {
-    "login" -> MenuEntry(key, "登录账号", WearRoutes.LOGIN, Icons.AutoMirrored.Rounded.Login)
-    "recommend" -> MenuEntry(key, "推荐", WearRoutes.RECOMMEND, Icons.Rounded.Home)
-    "popular" -> MenuEntry(key, "热门", WearRoutes.POPULAR, Icons.Rounded.LocalFireDepartment)
-    "precious" -> MenuEntry(key, "入站必刷", WearRoutes.PRECIOUS, Icons.Rounded.AutoAwesome)
-    "ranking" -> MenuEntry(key, "全站排行榜", WearRoutes.RANKING, Icons.Rounded.Leaderboard)
-    "live" -> MenuEntry(key, "直播", WearRoutes.LIVE_HOME, Icons.Rounded.LiveTv)
-    "timeline" -> MenuEntry(key, "番剧时间线", WearRoutes.TIMELINE, Icons.Rounded.CalendarMonth)
-    "search" -> MenuEntry(key, "搜索", WearRoutes.SEARCH, Icons.Rounded.Search)
-    "dynamic" -> MenuEntry(key, "动态", WearRoutes.DYNAMIC, Icons.Rounded.DynamicFeed, prefs.dynamicUpdateNum)
-    "myspace" -> MenuEntry(key, "我的空间", WearRoutes.MY_SPACE, Icons.Rounded.Person)
-    "message" -> MenuEntry(key, "消息", WearRoutes.MESSAGE, Icons.Rounded.Notifications, prefs.messageUpdateNum)
-    "local" -> MenuEntry(key, "离线缓存", WearRoutes.LOCAL_CACHE, Icons.Rounded.DownloadDone)
-    "exit" -> MenuEntry(key, "退出应用", "", Icons.AutoMirrored.Rounded.ExitToApp)
+    "login" -> MenuEntry(key, "登录账号", WearRoutes.LOGIN, BiliIcons.Login)
+    "recommend" -> MenuEntry(key, "推荐", WearRoutes.RECOMMEND, BiliIcons.Home)
+    "popular" -> MenuEntry(key, "热门", WearRoutes.POPULAR, BiliIcons.LocalFireDepartment)
+    "precious" -> MenuEntry(key, "入站必刷", WearRoutes.PRECIOUS, BiliIcons.AutoAwesome)
+    "ranking" -> MenuEntry(key, "全站排行榜", WearRoutes.RANKING, BiliIcons.Leaderboard)
+    "live" -> MenuEntry(key, "直播", WearRoutes.LIVE_HOME, BiliIcons.LiveTv)
+    "timeline" -> MenuEntry(key, "番剧时间线", WearRoutes.TIMELINE, BiliIcons.CalendarMonth)
+    "search" -> MenuEntry(key, "搜索", WearRoutes.SEARCH, BiliIcons.Search)
+    "dynamic" -> MenuEntry(key, "动态", WearRoutes.DYNAMIC, BiliIcons.DynamicFeed, prefs.dynamicUpdateNum)
+    "myspace" -> MenuEntry(key, "我的空间", WearRoutes.MY_SPACE, BiliIcons.Person)
+    "message" -> MenuEntry(key, "消息", WearRoutes.MESSAGE, BiliIcons.Notifications, prefs.messageUpdateNum)
+    "local" -> MenuEntry(key, "离线缓存", WearRoutes.LOCAL_CACHE, BiliIcons.DownloadDone)
+    "exit" -> MenuEntry(key, "退出应用", "", BiliIcons.ExitToApp)
     else -> null
 }
 
@@ -194,7 +190,7 @@ fun VideoFeedScreen(
                 CompactButton(
                     onClick = { viewModel.load(feedType, refresh = true) },
                     label = { Text("刷新") },
-                    icon = { Icon(Icons.Rounded.Refresh, contentDescription = null) }
+                    icon = { Icon(BiliIcons.Refresh, contentDescription = null) }
                 )
             }
             items(state.items, key = { it.bvid.ifBlank { it.aid.toString() } }) { video ->

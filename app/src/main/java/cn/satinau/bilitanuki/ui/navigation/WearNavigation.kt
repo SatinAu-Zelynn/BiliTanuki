@@ -2,9 +2,11 @@ package cn.satinau.bilitanuki.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.navigation.NavType
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
@@ -44,7 +46,9 @@ object WearRoutes {
     fun videoInfo(aid: Long, bvid: String) = "video_info/$aid?bvid=${android.net.Uri.encode(bvid)}"
     fun player(aid: Long, bvid: String, cid: Long, title: String, isLive: Boolean = false, localPath: String = "") =
         "player/$aid/$cid?bvid=${android.net.Uri.encode(bvid)}&title=${android.net.Uri.encode(title)}&isLive=$isLive&localPath=${android.net.Uri.encode(localPath)}"
-    fun replies(oid: Long, type: Int) = "replies/$oid/$type"
+    fun replies(oid: Long, type: Int, upMid: Long = 0L) = "replies/$oid/$type?upMid=$upMid"
+    fun replyDetail(oid: Long, type: Int, rootRpid: Long, upMid: Long = 0L) =
+        "reply_detail/$oid/$type/$rootRpid?upMid=$upMid"
     fun userInfo(mid: Long) = "user_info/$mid"
     fun opusDetail(opusId: Long) = "opus/$opusId"
     fun favoriteVideos(mediaId: Long, title: String) = "fav_videos/$mediaId?title=${android.net.Uri.encode(title)}"
@@ -68,6 +72,8 @@ fun BiliWearApp(
     onDeepLinkConsumed: () -> Unit
 ) {
     val navController = rememberSwipeDismissableNavController()
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val isPlayerRoute = currentBackStackEntry?.destination?.route?.startsWith("player/") == true
 
     LaunchedEffect(initialDeepLink) {
         when (initialDeepLink) {
@@ -85,7 +91,8 @@ fun BiliWearApp(
     AppScaffold {
         SwipeDismissableNavHost(
             navController = navController,
-            startDestination = WearRoutes.MENU
+            startDestination = WearRoutes.MENU,
+            userSwipeEnabled = !isPlayerRoute
         ) {
             composable(WearRoutes.MENU) {
                 MainMenuScreen(
@@ -149,7 +156,7 @@ fun BiliWearApp(
                     aid = aid,
                     bvid = bvid,
                     onPlay = { a, bv, cid, title -> navController.navigate(WearRoutes.player(a, bv, cid, title)) },
-                    onOpenReplies = { oid -> navController.navigate(WearRoutes.replies(oid, 1)) },
+                    onOpenReplies = { oid, upMid -> navController.navigate(WearRoutes.replies(oid, 1, upMid)) },
                     onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) },
                     onAddFavorite = { a -> navController.navigate(WearRoutes.addFavorite(a)) },
                     onOpenRelatedVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) }
@@ -182,12 +189,45 @@ fun BiliWearApp(
                     onClose = { navController.popBackStack() }
                 )
             }
-            composable("replies/{oid}/{type}") { backStack ->
+            composable(
+                route = "replies/{oid}/{type}?upMid={upMid}",
+                arguments = listOf(
+                    navArgument("oid") { type = NavType.StringType },
+                    navArgument("type") { type = NavType.StringType },
+                    navArgument("upMid") { type = NavType.StringType; defaultValue = "0" }
+                )
+            ) { backStack ->
                 val oid = backStack.arguments?.getString("oid")?.toLongOrNull() ?: 0L
                 val type = backStack.arguments?.getString("type")?.toIntOrNull() ?: 1
+                val upMid = backStack.arguments?.getString("upMid")?.toLongOrNull() ?: 0L
                 RepliesScreen(
                     oid = oid,
                     type = type,
+                    initialUpMid = upMid,
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) },
+                    onOpenSubReplies = { reply, resolvedUpMid ->
+                        navController.navigate(WearRoutes.replyDetail(oid, type, reply.rpid, resolvedUpMid))
+                    }
+                )
+            }
+            composable(
+                route = "reply_detail/{oid}/{type}/{rootRpid}?upMid={upMid}",
+                arguments = listOf(
+                    navArgument("oid") { type = NavType.StringType },
+                    navArgument("type") { type = NavType.StringType },
+                    navArgument("rootRpid") { type = NavType.StringType },
+                    navArgument("upMid") { type = NavType.StringType; defaultValue = "0" }
+                )
+            ) { backStack ->
+                val oid = backStack.arguments?.getString("oid")?.toLongOrNull() ?: 0L
+                val type = backStack.arguments?.getString("type")?.toIntOrNull() ?: 1
+                val rootRpid = backStack.arguments?.getString("rootRpid")?.toLongOrNull() ?: 0L
+                val upMid = backStack.arguments?.getString("upMid")?.toLongOrNull() ?: 0L
+                ReplyDetailScreen(
+                    oid = oid,
+                    type = type,
+                    rootRpid = rootRpid,
+                    initialUpMid = upMid,
                     onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
                 )
             }
@@ -202,7 +242,8 @@ fun BiliWearApp(
             }
             composable(WearRoutes.SEARCH) {
                 SearchScreen(
-                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) }
+                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) },
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
                 )
             }
             composable(WearRoutes.DYNAMIC) {
@@ -215,7 +256,10 @@ fun BiliWearApp(
             }
             composable("opus/{opusId}") { backStack ->
                 val opusId = backStack.arguments?.getString("opusId")?.toLongOrNull() ?: 0L
-                OpusDetailScreen(opusId = opusId)
+                OpusDetailScreen(
+                    opusId = opusId,
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
+                )
             }
 
             // 消息中心与私信
@@ -226,11 +270,17 @@ fun BiliWearApp(
                 )
             }
             composable("notices/{kind}") { backStack ->
-                NoticeListScreen(kind = backStack.arguments?.getString("kind") ?: "reply")
+                NoticeListScreen(
+                    kind = backStack.arguments?.getString("kind") ?: "reply",
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
+                )
             }
             composable("pm_chat/{talkerId}") { backStack ->
                 val talkerId = backStack.arguments?.getString("talkerId")?.toLongOrNull() ?: 0L
-                PrivateChatScreen(talkerId = talkerId)
+                PrivateChatScreen(
+                    talkerId = talkerId,
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
+                )
             }
 
             // 个人空间与用户中心

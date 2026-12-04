@@ -4,8 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +25,7 @@ import cn.satinau.bilitanuki.core.datastore.UserPreferences
 import cn.satinau.bilitanuki.core.util.CrashHandler
 import cn.satinau.bilitanuki.core.util.QrCodeGenerator
 import cn.satinau.bilitanuki.data.repository.AuthRepository
+import cn.satinau.bilitanuki.ui.components.BiliIcons
 import cn.satinau.bilitanuki.ui.components.BiliListScreen
 import cn.satinau.bilitanuki.ui.components.WearRemoteInputButton
 import cn.satinau.bilitanuki.ui.navigation.WearRoutes
@@ -176,11 +175,11 @@ class SettingsViewModel @Inject constructor(
 fun SettingsMainScreen(onNavigate: (String) -> Unit) {
     BiliListScreen(title = "设置中心") { spec ->
         val itemsList = listOf(
-            Triple("菜单与排序设置", WearRoutes.SETTINGS_MENU_SORT, Icons.Rounded.Reorder),
-            Triple("播放器与弹幕设置", WearRoutes.SETTINGS_PLAYER, Icons.Rounded.PlayCircle),
-            Triple("默认清晰度设置", WearRoutes.SETTINGS_QUALITY, Icons.Rounded.HighQuality),
-            Triple("界面与偏好设置", WearRoutes.SETTINGS_PREF, Icons.Rounded.Palette),
-            Triple("关于与诊断", WearRoutes.SETTINGS_ABOUT, Icons.Rounded.Info)
+            Triple("菜单与排序设置", WearRoutes.SETTINGS_MENU_SORT, BiliIcons.Reorder),
+            Triple("播放器与弹幕设置", WearRoutes.SETTINGS_PLAYER, BiliIcons.PlayCircle),
+            Triple("默认清晰度设置", WearRoutes.SETTINGS_QUALITY, BiliIcons.HighQuality),
+            Triple("界面与偏好设置", WearRoutes.SETTINGS_PREF, BiliIcons.Palette),
+            Triple("关于与诊断", WearRoutes.SETTINGS_ABOUT, BiliIcons.Info)
         )
         items(itemsList) { (label, route, icon) ->
             Button(

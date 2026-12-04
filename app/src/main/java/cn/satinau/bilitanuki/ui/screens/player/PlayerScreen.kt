@@ -1,9 +1,17 @@
 package cn.satinau.bilitanuki.ui.screens.player
 
 import android.content.Context
+import android.graphics.Rect
 import android.media.AudioManager
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.TextureView
+import android.view.ViewConfiguration
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -11,15 +19,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,12 +38,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.rotary.onPreRotaryScrollEvent
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.ViewConfigurationCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,6 +68,7 @@ import cn.satinau.bilitanuki.model.PlayStreamInfo
 import cn.satinau.bilitanuki.player.BiliExoPlayerFactory
 import cn.satinau.bilitanuki.player.DanmakuOverlayCanvas
 import cn.satinau.bilitanuki.player.DanmakuXmlParser
+import cn.satinau.bilitanuki.ui.components.BiliIcons
 import cn.satinau.bilitanuki.ui.components.BiliListScreen
 import cn.satinau.bilitanuki.ui.components.WearErrorBox
 import cn.satinau.bilitanuki.ui.components.WearLoadingBox
@@ -182,8 +190,59 @@ fun PlayerScreen(
     var isDraggingSeek by remember { mutableStateOf(false) }
     var dragTargetMs by remember { mutableLongStateOf(0L) }
 
+    // 表冠音量调节状态与视觉反馈（静默调节不弹出系统全屏音量页，采用右侧弧形贴边条）
+    var volumePercent by remember { mutableIntStateOf(-1) }
+    var volumeIndicatorTick by remember { mutableIntStateOf(0) }
+    var rotaryAccumPx by remember { mutableFloatStateOf(0f) }
+    var lastRotaryTimeMs by remember { mutableLongStateOf(0L) }
+
     val focusRequester = remember { FocusRequester() }
+    val hostView = LocalView.current
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val scrollFactor = remember(context) {
+        ViewConfigurationCompat.getScaledVerticalScrollFactor(ViewConfiguration.get(context), context)
+            .coerceAtLeast(24f)
+    }
+
+    val handleRotaryVolume: (Float) -> Boolean = { scrollPixels ->
+        if (scrollPixels == 0f) {
+            false
+        } else {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastRotaryTimeMs > 350L) {
+                rotaryAccumPx = 0f
+            }
+            lastRotaryTimeMs = now
+            rotaryAccumPx += scrollPixels
+            val stepPx = (scrollFactor * 0.35f).coerceIn(12f, 28f)
+            val steps = (rotaryAccumPx / stepPx).toInt()
+            if (steps != 0) {
+                rotaryAccumPx -= steps * stepPx
+                val deltaVol = steps
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val targetVol = (curVol + deltaVol).coerceIn(0, maxVol)
+                // flags = 0 避免触发 Wear OS 系统全屏「媒体音量」弹窗抢占焦点
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                volumePercent = ((targetVol.toFloat() / maxVol.toFloat()) * 100f).toInt()
+                volumeIndicatorTick++
+            }
+            true
+        }
+    }
+    val latestHandleRotaryVolume by rememberUpdatedState(handleRotaryVolume)
+
+    // 禁用视频播放页面右滑退出，仅允许点击顶部返回栏退出
+    BackHandler(enabled = activePickerMenu == PlayerPickerMenu.NONE) {
+        // 拦截系统返回手势，避免左边缘右滑误退出播放
+    }
+
+    LaunchedEffect(volumeIndicatorTick) {
+        if (volumeIndicatorTick > 0) {
+            delay(1500)
+            volumePercent = -1
+        }
+    }
 
     LaunchedEffect(aid, cid, localPath) {
         viewModel.load(aid, bvid, cid, title, isLive, localPath)
@@ -224,8 +283,53 @@ fun PlayerScreen(
                 }
             }
 
+            // 视图层兜底监听表冠事件 + 屏蔽左边缘系统返回手势区域
+            DisposableEffect(hostView, activePickerMenu) {
+                if (activePickerMenu == PlayerPickerMenu.NONE) {
+                    hostView.isFocusable = true
+                    hostView.isFocusableInTouchMode = true
+                    hostView.requestFocus()
+                    val updateExclusion = {
+                        if (hostView.width > 0 && hostView.height > 0) {
+                            val edgeWidth = (hostView.width * 0.25f).toInt().coerceAtLeast(48)
+                            hostView.systemGestureExclusionRects = listOf(Rect(0, 0, edgeWidth, hostView.height))
+                        }
+                    }
+                    updateExclusion()
+                    val layoutListener = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        updateExclusion()
+                    }
+                    hostView.addOnLayoutChangeListener(layoutListener)
+                    val listener = android.view.View.OnGenericMotionListener { _, ev ->
+                        if (ev.action == MotionEvent.ACTION_SCROLL &&
+                            ev.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)
+                        ) {
+                            val px = -ev.getAxisValue(MotionEvent.AXIS_SCROLL) * scrollFactor
+                            latestHandleRotaryVolume(px)
+                        } else {
+                            false
+                        }
+                    }
+                    hostView.setOnGenericMotionListener(listener)
+                    onDispose {
+                        hostView.setOnGenericMotionListener(null)
+                        hostView.removeOnLayoutChangeListener(layoutListener)
+                        hostView.systemGestureExclusionRects = emptyList()
+                    }
+                } else {
+                    onDispose {}
+                }
+            }
+
+            LaunchedEffect(exoPlayer, activePickerMenu, showControls) {
+                if (activePickerMenu == PlayerPickerMenu.NONE) {
+                    runCatching { focusRequester.requestFocus() }
+                    delay(260)
+                    runCatching { focusRequester.requestFocus() }
+                }
+            }
+
             LaunchedEffect(exoPlayer) {
-                focusRequester.requestFocus()
                 while (true) {
                     isPlaying = exoPlayer.isPlaying
                     if (!isDraggingSeek) {
@@ -239,17 +343,16 @@ fun PlayerScreen(
             val displayPosMs = if (isDraggingSeek) dragTargetMs else positionMs
             val progressFraction = (displayPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .focusRequester(focusRequester)
-                    .focusable()
-                    .onRotaryScrollEvent { event ->
-                        val dir = if (event.verticalScrollPixels > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                        audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
-                        true
-                    }
+            ScreenScaffold(timeText = {}) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        // 注意：onPreRotaryScrollEvent / onRotaryScrollEvent 必须位于 focusRequester + focusable 之前才能接收到表冠事件
+                        .onPreRotaryScrollEvent { event -> handleRotaryVolume(event.verticalScrollPixels) }
+                        .onRotaryScrollEvent { event -> handleRotaryVolume(event.verticalScrollPixels) }
+                        .focusRequester(focusRequester)
+                        .focusable()
                     // 单击切换控制层；双击暂停/播放
                     .pointerInput(exoPlayer) {
                         detectTapGestures(
@@ -260,9 +363,7 @@ fun PlayerScreen(
                     // 统一手势处理：双指捏合缩放 + 放大后单指平移 + 未放大时单指左右滑动调进度
                     .pointerInput(exoPlayer, isLive, durationMs) {
                         awaitEachGesture {
-                            val firstDown = awaitFirstDown(requireUnconsumed = false)
-                            val edgeGuardPx = 24.dp.toPx()
-                            val allowScrubStart = firstDown.position.x > edgeGuardPx
+                            awaitFirstDown(requireUnconsumed = false)
                             var horizontalScrubbing = false
                             var multiTouchDetected = false
                             var totalDragX = 0f
@@ -310,7 +411,7 @@ fun PlayerScreen(
                                             )
                                             change.consume()
                                         }
-                                    } else if (!isLive && allowScrubStart) {
+                                    } else if (!isLive) {
                                         totalDragX += delta.x
                                         if (!horizontalScrubbing && abs(totalDragX) > 10f && abs(delta.x) > abs(delta.y)) {
                                             horizontalScrubbing = true
@@ -337,8 +438,8 @@ fun PlayerScreen(
                         }
                     }
             ) {
-                // 1. 圆屏精确内接矩形尺寸计算（保证任意比例视频四角 100% 不被圆形表盘遮挡）
-                val diameter = minOf(maxWidth, maxHeight) - 10.dp
+                // 1. 圆屏精确内接矩形尺寸计算（参考哔哩终端，不额外裁切圆角，保证任意比例视频四角完整显示）
+                val diameter = minOf(maxWidth, maxHeight)
                 val r = videoAspectRatio
                 val norm = sqrt(r * r + 1f)
                 val safeVideoWidth = (diameter * r) / norm
@@ -367,22 +468,44 @@ fun PlayerScreen(
                             },
                             modifier = Modifier
                                 .size(width = safeVideoWidth, height = safeVideoHeight)
-                                .clip(RoundedCornerShape(8.dp))
                         )
                     }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(34.dp))
+                            Icon(BiliIcons.Headphones, contentDescription = null, modifier = Modifier.size(34.dp))
                             Spacer(Modifier.height(6.dp))
                             Text("仅音频模式", style = MaterialTheme.typography.titleSmall)
                         }
                     }
                 }
 
-                // 2. 弹幕层
+                // 2. 高帧率弹幕层（独立 60fps 帧时钟，不触发父级重组）
                 if (danmakuOn && !isLive) {
-                    DanmakuOverlayCanvas(danmakuList = danmakuList, currentPositionMs = displayPosMs)
+                    DanmakuOverlayCanvas(
+                        danmakuList = danmakuList,
+                        exoPlayer = exoPlayer,
+                        isDraggingSeek = isDraggingSeek,
+                        dragTargetMs = dragTargetMs
+                    )
+                }
+
+                // 2.5 表冠调节音量：MD3E 原生右侧弧形滚筒条 LevelIndicator（适配主题取色并修正方向）
+                if (volumePercent >= 0) {
+                    val animatedVol by animateFloatAsState(
+                        targetValue = (volumePercent / 100f).coerceIn(0f, 1f),
+                        animationSpec = tween(durationMillis = 80),
+                        label = "crown_volume_arc"
+                    )
+                    LevelIndicator(
+                        value = { animatedVol },
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        reverseDirection = true,
+                        colors = LevelIndicatorDefaults.colors(
+                            indicatorColor = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        )
+                    )
                 }
 
                 // 3. 左右滑动调节进度悬浮提示胶囊
@@ -403,8 +526,8 @@ fun PlayerScreen(
                     }
                 }
 
-                // 4. 播放控制浮层 + 底部弧形贴边进度条
-                if (showControls || !isPlaying) {
+                // 4. 播放控制浮层 + 底部弧形贴边进度条（暂停时点击空白处同样可隐藏）
+                if (showControls) {
                     val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
                     val activeColor = MaterialTheme.colorScheme.primary
 
@@ -458,7 +581,7 @@ fun PlayerScreen(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                imageVector = BiliIcons.ArrowBack,
                                 contentDescription = "返回视频详情",
                                 modifier = Modifier.size(14.dp),
                                 tint = MaterialTheme.colorScheme.onSurface
@@ -478,16 +601,16 @@ fun PlayerScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             ButtonGroup {
                                 IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) }) {
-                                    Icon(Icons.Rounded.Replay10, contentDescription = "快退10秒")
+                                    Icon(BiliIcons.Replay10, contentDescription = "快退10秒")
                                 }
                                 FilledIconButton(onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() }) {
                                     Icon(
-                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        if (isPlaying) BiliIcons.Pause else BiliIcons.PlayArrow,
                                         contentDescription = "播放/暂停"
                                     )
                                 }
                                 IconButton(onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) }) {
-                                    Icon(Icons.Rounded.Forward10, contentDescription = "快进10秒")
+                                    Icon(BiliIcons.Forward10, contentDescription = "快进10秒")
                                 }
                             }
                             if (isZoomed) {
@@ -497,7 +620,7 @@ fun PlayerScreen(
                                         zoomScale = 1f
                                         panOffset = Offset.Zero
                                     },
-                                    icon = { Icon(Icons.Rounded.RestartAlt, contentDescription = "恢复画面") },
+                                    icon = { Icon(BiliIcons.RestartAlt, contentDescription = "恢复画面") },
                                     label = { Text("恢复") }
                                 )
                             }
@@ -516,7 +639,7 @@ fun PlayerScreen(
                                         modifier = Modifier.size(34.dp)
                                     ) {
                                         Icon(
-                                            if (danmakuOn) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
+                                            if (danmakuOn) BiliIcons.Subtitles else BiliIcons.SubtitlesOff,
                                             contentDescription = "弹幕开关",
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -525,7 +648,7 @@ fun PlayerScreen(
                                         onClick = { activePickerMenu = PlayerPickerMenu.SPEED },
                                         modifier = Modifier.size(34.dp)
                                     ) {
-                                        Icon(Icons.Rounded.Speed, contentDescription = "播放倍速", modifier = Modifier.size(18.dp))
+                                        Icon(BiliIcons.Speed, contentDescription = "播放倍速", modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 if (activeStream.availableQualities.size > 1) {
@@ -533,7 +656,7 @@ fun PlayerScreen(
                                         onClick = { activePickerMenu = PlayerPickerMenu.QUALITY },
                                         modifier = Modifier.size(34.dp)
                                     ) {
-                                        Icon(Icons.Rounded.HighQuality, contentDescription = "清晰度", modifier = Modifier.size(18.dp))
+                                        Icon(BiliIcons.HighQuality, contentDescription = "清晰度", modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 IconToggleButton(
@@ -541,7 +664,7 @@ fun PlayerScreen(
                                     onCheckedChange = { viewModel.audioOnly.value = it },
                                     modifier = Modifier.size(34.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Headphones, contentDescription = "仅音频模式", modifier = Modifier.size(18.dp))
+                                    Icon(BiliIcons.Headphones, contentDescription = "仅音频模式", modifier = Modifier.size(18.dp))
                                 }
                             }
                             if (!isLive) {
@@ -554,6 +677,7 @@ fun PlayerScreen(
                             }
                         }
                     }
+                }
                 }
             }
 

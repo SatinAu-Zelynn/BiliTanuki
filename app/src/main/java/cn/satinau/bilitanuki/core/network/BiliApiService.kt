@@ -195,7 +195,9 @@ interface BiliApiService {
         @Query("oid") oid: Long,
         @Query("type") type: Int,
         @Query("mode") mode: Int = 3, // 3=热门, 2=时间
-        @Query("next") next: Int = 0
+        @Query("plat") plat: Int = 1,
+        @Query("web_location") webLocation: String = "1315875",
+        @Query("pagination_str") paginationStr: String = "{\"offset\":\"\"}"
     ): JsonElement
 
     @GET("https://api.bilibili.com/x/v2/reply/reply")
@@ -204,7 +206,8 @@ interface BiliApiService {
         @Query("type") type: Int,
         @Query("root") root: Long,
         @Query("pn") page: Int = 1,
-        @Query("ps") pageSize: Int = 20
+        @Query("ps") pageSize: Int = 20,
+        @Query("sort") sort: Int = 0 // 0=时间, 1=点赞
     ): JsonElement
 
     @FormUrlEncoded
@@ -322,7 +325,13 @@ interface BiliApiService {
     @POST("https://api.vc.bilibili.com/web_im/v1/web_im/send_msg")
     suspend fun sendPrivateMessage(@FieldMap fields: Map<String, String>): JsonElement
 
+    @GET("https://api.vc.bilibili.com/account/v1/user/cards")
+    suspend fun getUserCards(@Query("uids") uids: String): JsonElement
+
     // --- 9. 个人空间 / 用户 / 收藏 / 历史 / 稍后再看 / 追番 / 大会员 / 创作中心 / 日志 ---
+    @GET("https://api.bilibili.com/x/web-interface/card")
+    suspend fun getUserCard(@Query("mid") mid: Long): JsonElement
+
     @GET("https://api.bilibili.com/x/space/wbi/acc/info")
     suspend fun getUserInfo(@Query("mid") mid: Long): JsonElement
 

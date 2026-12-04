@@ -1,11 +1,11 @@
 package cn.satinau.bilitanuki.ui.screens.user
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -119,16 +119,45 @@ fun MySpaceScreen(
 
     LaunchedEffect(mid) { if (mid > 0L) viewModel.loadProfile(mid) }
 
-    BiliListScreen(title = profile?.name ?: "我的空间") { spec ->
+    BiliListScreen(title = "我的空间") { spec ->
         profile?.let { u ->
             item {
-                TitleCard(
+                Card(
                     onClick = { onNavigate(WearRoutes.userInfo(u.mid)) },
-                    title = { Text("${u.name} Lv.${u.level}") },
-                    subtitle = { Text("粉丝 ${FormatUtil.toWan(u.followerCount)} · 关注 ${u.followingCount}") },
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = remember(spec) { SurfaceTransformation(spec) }
-                )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BiliUserAvatar(avatarUrl = u.avatarUrl, name = u.name, size = 38.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = u.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                BiliLevelBadge(level = u.level, isSeniorMember = u.isSeniorMember, height = 15.dp)
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "粉丝 ${FormatUtil.toWan(u.followerCount)} · 关注 ${u.followingCount}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
         val entries = listOf(
@@ -183,28 +212,60 @@ fun UserProfileScreen(
     onOpenVideo: (VideoCard) -> Unit,
     viewModel: UserCenterViewModel = hiltViewModel()
 ) {
+    val myMid by viewModel.myMid.collectAsStateWithLifecycle()
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     LaunchedEffect(mid) { viewModel.loadProfile(mid) }
 
-    BiliListScreen(title = profile?.name ?: "UP主主页") { spec ->
+    BiliListScreen(title = "UP主主页") { spec ->
         profile?.let { u ->
             item {
-                TitleCard(
+                Card(
                     onClick = {},
-                    title = { Text("${u.name} Lv.${u.level}") },
-                    subtitle = { Text("粉丝 ${FormatUtil.toWan(u.followerCount)} · ${u.sign}", maxLines = 2) },
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                     transformation = remember(spec) { SurfaceTransformation(spec) }
-                )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BiliUserAvatar(avatarUrl = u.avatarUrl, name = u.name, size = 38.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = u.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                BiliLevelBadge(level = u.level, isSeniorMember = u.isSeniorMember, height = 15.dp)
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "粉丝 ${FormatUtil.toWan(u.followerCount)}" + if (u.sign.isNotBlank()) " · ${u.sign}" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
-            item {
-                Button(
-                    onClick = { viewModel.toggleFollow(u.mid, u.isFollowed) },
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = remember(spec) { SurfaceTransformation(spec) },
-                    label = { Text(if (u.isFollowed) "已关注（点击取关）" else "+ 关注 UP 主") }
-                )
+            if (myMid == 0L || u.mid != myMid) {
+                item {
+                    Button(
+                        onClick = { viewModel.toggleFollow(u.mid, u.isFollowed) },
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        transformation = remember(spec) { SurfaceTransformation(spec) },
+                        label = { Text(if (u.isFollowed) "已关注（点击取关）" else "+ 关注 UP 主") }
+                    )
+                }
             }
         }
         items(videos, key = { it.bvid.ifBlank { it.aid.toString() } }) { v ->
@@ -251,13 +312,31 @@ fun FollowUsersScreen(mid: Long, onOpenUser: (Long) -> Unit, viewModel: UserCent
     LaunchedEffect(mid) { viewModel.loadFollowings(mid) }
     BiliListScreen(title = "关注列表") { spec ->
         items(list, key = { it.mid }) { u ->
-            TitleCard(
+            Card(
                 onClick = { onOpenUser(u.mid) },
-                title = { Text(u.name) },
-                subtitle = { Text(u.sign, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) }
-            )
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BiliUserAvatar(avatarUrl = u.avatarUrl, name = u.name, size = 32.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(u.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (u.sign.isNotBlank()) {
+                            Text(
+                                text = u.sign,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

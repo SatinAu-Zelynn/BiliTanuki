@@ -1,27 +1,46 @@
 package cn.satinau.bilitanuki.ui.screens.video
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.material3.*
+import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import cn.satinau.bilitanuki.core.datastore.AppPreferencesRepository
 import cn.satinau.bilitanuki.core.util.FormatUtil
 import cn.satinau.bilitanuki.data.repository.DownloadRepository
@@ -137,7 +156,7 @@ fun VideoInfoScreen(
     aid: Long,
     bvid: String,
     onPlay: (Long, String, Long, String) -> Unit,
-    onOpenReplies: (Long) -> Unit,
+    onOpenReplies: (Long, Long) -> Unit,
     onOpenUser: (Long) -> Unit,
     onAddFavorite: (Long) -> Unit,
     onOpenRelatedVideo: (VideoCard) -> Unit,
@@ -167,7 +186,7 @@ fun VideoInfoScreen(
                         transformation = remember(spec) { SurfaceTransformation(spec) }
                     ) {
                         AsyncImage(
-                            model = info.coverUrl,
+                            model = toWearThumbUrl(info.coverUrl, 360, 204),
                             contentDescription = info.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -186,8 +205,9 @@ fun VideoInfoScreen(
                     }
                 }
 
-                // MD3E Expressive ButtonGroup: 4 个按钮统一样式，并通过 SurfaceTransformation 与其他行同步缩放滚动
+                // MD3E Expressive ButtonGroup: 点赞（长按一键三连）/ 投币 / 收藏
                 item {
+                    val haptics = LocalHapticFeedback.current
                     Card(
                         onClick = {},
                         colors = CardDefaults.cardColors(
@@ -199,27 +219,44 @@ fun VideoInfoScreen(
                         transformation = remember(spec) { SurfaceTransformation(spec) }
                     ) {
                         ButtonGroup(modifier = Modifier.fillMaxWidth()) {
-                            IconToggleButton(
-                                checked = info.stats.liked,
-                                onCheckedChange = { viewModel.toggleLike() }
-                            ) { Icon(Icons.Rounded.ThumbUp, contentDescription = "点赞") }
+                            @OptIn(ExperimentalFoundationApi::class)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(IconButtonDefaults.DefaultButtonSize)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (info.stats.liked) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceContainer
+                                    )
+                                    .combinedClickable(
+                                        onClick = { viewModel.toggleLike() },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.triple()
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = BiliIcons.ThumbUp,
+                                    contentDescription = "点赞（长按三连）",
+                                    tint = if (info.stats.liked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                             IconToggleButton(
                                 checked = info.stats.coined > 0,
                                 onCheckedChange = { viewModel.coin(1) }
-                            ) { Icon(Icons.Rounded.MonetizationOn, contentDescription = "投币") }
+                            ) { Icon(BiliIcons.MonetizationOn, contentDescription = "投币") }
                             IconToggleButton(
                                 checked = info.stats.favoured,
                                 onCheckedChange = { onAddFavorite(info.aid) }
                             ) {
                                 Icon(
-                                    if (info.stats.favoured) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                    if (info.stats.favoured) BiliIcons.Star else BiliIcons.StarBorder,
                                     contentDescription = "收藏"
                                 )
                             }
-                            IconToggleButton(
-                                checked = info.stats.liked && info.stats.coined > 0 && info.stats.favoured,
-                                onCheckedChange = { viewModel.triple() }
-                            ) { Icon(Icons.Rounded.Bolt, contentDescription = "三连") }
                         }
                     }
                 }
@@ -234,26 +271,27 @@ fun VideoInfoScreen(
                     }
                 }
 
-                // UP主 / 联合投稿
+                // UP主 / 联合投稿（展示真实圆形头像）
                 items(info.staff) { member ->
                     Button(
                         onClick = { onOpenUser(member.mid) },
                         modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                         transformation = remember(spec) { SurfaceTransformation(spec) },
                         colors = ButtonDefaults.filledTonalButtonColors(),
-                        icon = { Icon(Icons.Rounded.Person, contentDescription = null) },
-                        label = { Text(member.name) },
-                        secondaryLabel = { Text(member.title) }
+                        icon = { BiliUserAvatar(avatarUrl = member.avatarUrl, name = member.name, size = 28.dp) },
+                        label = { Text(member.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        secondaryLabel = { Text(member.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
                 }
 
                 // 评论 / 稍后再看 / 离线缓存视频 / 仅缓存音频
                 item {
+                    val primaryUpMid = info.staff.firstOrNull()?.mid ?: 0L
                     Button(
-                        onClick = { onOpenReplies(info.aid) },
+                        onClick = { onOpenReplies(info.aid, primaryUpMid) },
                         modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                         transformation = remember(spec) { SurfaceTransformation(spec) },
-                        icon = { Icon(Icons.Rounded.Comment, contentDescription = null) },
+                        icon = { Icon(BiliIcons.Comment, contentDescription = null) },
                         label = { Text("评论 (${FormatUtil.toWan(info.stats.reply)})") }
                     )
                 }
@@ -263,7 +301,7 @@ fun VideoInfoScreen(
                         modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                         transformation = remember(spec) { SurfaceTransformation(spec) },
                         colors = ButtonDefaults.filledTonalButtonColors(),
-                        icon = { Icon(Icons.Rounded.WatchLater, contentDescription = null) },
+                        icon = { Icon(BiliIcons.WatchLater, contentDescription = null) },
                         label = { Text("加入稍后再看") }
                     )
                 }
@@ -273,7 +311,7 @@ fun VideoInfoScreen(
                         modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                         transformation = remember(spec) { SurfaceTransformation(spec) },
                         colors = ButtonDefaults.filledTonalButtonColors(),
-                        icon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                        icon = { Icon(BiliIcons.Download, contentDescription = null) },
                         label = { Text("离线缓存视频") }
                     )
                 }
@@ -283,7 +321,7 @@ fun VideoInfoScreen(
                         modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                         transformation = remember(spec) { SurfaceTransformation(spec) },
                         colors = ButtonDefaults.filledTonalButtonColors(),
-                        icon = { Icon(Icons.Rounded.Headphones, contentDescription = null) },
+                        icon = { Icon(BiliIcons.Headphones, contentDescription = null) },
                         label = { Text("仅缓存音频") }
                     )
                 }
@@ -310,7 +348,7 @@ fun VideoInfoScreen(
                             modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                             transformation = remember(spec) { SurfaceTransformation(spec) },
                             colors = ButtonDefaults.filledTonalButtonColors(),
-                            icon = { Icon(Icons.Rounded.VideoLibrary, contentDescription = null) },
+                            icon = { Icon(BiliIcons.VideoLibrary, contentDescription = null) },
                             label = { Text("合集: ${col.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             secondaryLabel = { Text("共 ${col.episodes.size} 个视频") }
                         )
@@ -385,27 +423,63 @@ fun VideoInfoScreen(
     }
 }
 
+private val BiliPink = Color(0xFFFB7299)
+private val BiliUpBadgeBg = Color(0xFFCF4B5F)
+private val BiliMentionBlue = Color(0xFF8CD0FF)
+
 @HiltViewModel
 class RepliesViewModel @Inject constructor(
     private val videoRepo: VideoRepository
 ) : ViewModel() {
     val replies = MutableStateFlow<List<ReplyItem>>(emptyList())
+    val totalCount = MutableStateFlow(0)
+    val upMid = MutableStateFlow(0L)
+    val sortMode = MutableStateFlow(3) // 3=热度排序, 2=时间排序
+    val isEnd = MutableStateFlow(false)
     val loading = MutableStateFlow(true)
+    val loadingMore = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
 
-    fun load(oid: Long, type: Int) {
+    private var nextOffset = ""
+
+    fun load(oid: Long, type: Int, reset: Boolean = true) {
+        if (!reset && (loadingMore.value || isEnd.value)) return
         viewModelScope.launch {
-            loading.value = true
-            videoRepo.getReplies(oid, type)
-                .onSuccess { replies.value = it; error.value = null }
-                .onFailure { error.value = it.message }
+            if (reset) {
+                loading.value = true
+                nextOffset = ""
+            } else {
+                loadingMore.value = true
+            }
+            videoRepo.getReplies(oid = oid, type = type, mode = sortMode.value, offset = nextOffset)
+                .onSuccess { page ->
+                    nextOffset = page.nextOffset
+                    isEnd.value = page.isEnd
+                    if (page.totalCount > 0) totalCount.value = page.totalCount
+                    if (page.upMid > 0L) upMid.value = page.upMid
+                    replies.value = if (reset) {
+                        page.replies
+                    } else {
+                        (replies.value + page.replies).distinctBy { it.rpid }
+                    }
+                    error.value = null
+                }
+                .onFailure {
+                    if (reset) error.value = it.message ?: "加载评论失败"
+                }
             loading.value = false
+            loadingMore.value = false
         }
+    }
+
+    fun toggleSort(oid: Long, type: Int) {
+        sortMode.value = if (sortMode.value == 3) 2 else 3
+        load(oid, type, reset = true)
     }
 
     fun send(oid: Long, type: Int, text: String) {
         viewModelScope.launch {
-            videoRepo.sendReply(oid, type, text).onSuccess { load(oid, type) }
+            videoRepo.sendReply(oid, type, text).onSuccess { load(oid, type, reset = true) }
         }
     }
 
@@ -414,7 +488,11 @@ class RepliesViewModel @Inject constructor(
             val next = !item.liked
             videoRepo.likeReply(item.oid, item.type, item.rpid, next).onSuccess {
                 replies.update { list ->
-                    list.map { if (it.rpid == item.rpid) it.copy(liked = next, likeCount = it.likeCount + if (next) 1 else -1) else it }
+                    list.map {
+                        if (it.rpid == item.rpid) {
+                            it.copy(liked = next, likeCount = (it.likeCount + if (next) 1 else -1).coerceAtLeast(0))
+                        } else it
+                    }
                 }
             }
         }
@@ -425,46 +503,667 @@ class RepliesViewModel @Inject constructor(
 fun RepliesScreen(
     oid: Long,
     type: Int,
+    initialUpMid: Long = 0L,
     onOpenUser: (Long) -> Unit,
+    onOpenSubReplies: (ReplyItem, Long) -> Unit,
     viewModel: RepliesViewModel = hiltViewModel()
 ) {
     val list by viewModel.replies.collectAsStateWithLifecycle()
+    val totalCount by viewModel.totalCount.collectAsStateWithLifecycle()
+    val fetchedUpMid by viewModel.upMid.collectAsStateWithLifecycle()
+    val sortMode by viewModel.sortMode.collectAsStateWithLifecycle()
+    val isEnd by viewModel.isEnd.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
+    val loadingMore by viewModel.loadingMore.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
 
-    LaunchedEffect(oid, type) { viewModel.load(oid, type) }
+    val resolvedUpMid = if (fetchedUpMid > 0L) fetchedUpMid else initialUpMid
+
+    LaunchedEffect(oid, type) { viewModel.load(oid, type, reset = true) }
 
     when {
-        loading -> WearLoadingBox("加载评论...")
-        error != null -> WearErrorBox(error!!) { viewModel.load(oid, type) }
-        else -> BiliListScreen(title = "评论区 (${list.size})") { spec ->
-            item {
-                WearRemoteInputButton(
-                    label = "发表评论",
-                    promptHint = "输入评论内容",
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = remember(spec) { SurfaceTransformation(spec) },
-                    onResult = { viewModel.send(oid, type, it) }
-                )
-            }
-            items(list, key = { it.rpid }) { reply ->
-                TitleCard(
-                    onClick = { viewModel.toggleLike(reply) },
-                    title = { Text(reply.author.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    time = { Text(reply.pubTimeText) },
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = remember(spec) { SurfaceTransformation(spec) }
-                ) {
-                    Text(reply.content, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "${if (reply.liked) "♥" else "♡"} ${reply.likeCount} · 回复 ${reply.replyCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        loading && list.isEmpty() -> WearLoadingBox("加载评论...")
+        error != null && list.isEmpty() -> WearErrorBox(error!!) { viewModel.load(oid, type, reset = true) }
+        else -> {
+            val displayCount = if (totalCount > 0) FormatUtil.toWan(totalCount.toLong()) else list.size.toString()
+            BiliListScreen(
+                title = "评论区 ($displayCount)",
+                edgeButtonText = if (isEnd) null else if (loadingMore) "加载中..." else "加载更多",
+                onEdgeButtonClick = if (isEnd) null else ({ viewModel.load(oid, type, reset = false) })
+            ) { spec ->
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WearRemoteInputButton(
+                            label = "发表评论",
+                            promptHint = "输入评论内容",
+                            modifier = Modifier.weight(1f).transformedHeight(this@item, spec),
+                            transformation = remember(spec) { SurfaceTransformation(spec) },
+                            onResult = { viewModel.send(oid, type, it) }
+                        )
+                    }
+                }
+                item {
+                    CompactButton(
+                        onClick = { viewModel.toggleSort(oid, type) },
+                        icon = { Icon(BiliIcons.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(if (sortMode == 3) "热度排序" else "时间排序") }
+                    )
+                }
+                items(list, key = { it.rpid }) { reply ->
+                    ReplyMd3eCard(
+                        reply = reply,
+                        upMid = resolvedUpMid,
+                        isDetail = false,
+                        transformationSpec = spec,
+                        onCardClick = { onOpenSubReplies(reply, resolvedUpMid) },
+                        onAvatarClick = { if (reply.author.mid > 0L) onOpenUser(reply.author.mid) },
+                        onLikeClick = { viewModel.toggleLike(reply) }
                     )
                 }
             }
         }
+    }
+}
+
+// ==================== 子评论详情页（参考哔哩终端 ReplyInfoActivity） ====================
+@HiltViewModel
+class ReplyDetailViewModel @Inject constructor(
+    private val videoRepo: VideoRepository
+) : ViewModel() {
+    val rootReply = MutableStateFlow<ReplyItem?>(null)
+    val subReplies = MutableStateFlow<List<ReplyItem>>(emptyList())
+    val totalCount = MutableStateFlow(0)
+    val upMid = MutableStateFlow(0L)
+    val isEnd = MutableStateFlow(false)
+    val loading = MutableStateFlow(true)
+    val loadingMore = MutableStateFlow(false)
+    val error = MutableStateFlow<String?>(null)
+
+    private var page = 1
+
+    fun load(oid: Long, type: Int, rootRpid: Long, reset: Boolean = true) {
+        if (!reset && (loadingMore.value || isEnd.value)) return
+        viewModelScope.launch {
+            if (reset) {
+                loading.value = true
+                page = 1
+            } else {
+                loadingMore.value = true
+            }
+            videoRepo.getSubReplies(oid = oid, type = type, root = rootRpid, page = page)
+                .onSuccess { res ->
+                    if (res.rootReply != null) rootReply.value = res.rootReply
+                    if (res.totalCount > 0) totalCount.value = res.totalCount
+                    if (res.upMid > 0L) upMid.value = res.upMid
+                    isEnd.value = res.isEnd
+                    subReplies.value = if (reset) {
+                        res.replies
+                    } else {
+                        (subReplies.value + res.replies).distinctBy { it.rpid }
+                    }
+                    page++
+                    error.value = null
+                }
+                .onFailure {
+                    if (reset) error.value = it.message ?: "加载子评论失败"
+                }
+            loading.value = false
+            loadingMore.value = false
+        }
+    }
+
+    fun sendSubReply(oid: Long, type: Int, rootRpid: Long, parentRpid: Long, text: String) {
+        viewModelScope.launch {
+            videoRepo.sendReply(oid, type, text, root = rootRpid, parent = parentRpid)
+                .onSuccess { load(oid, type, rootRpid, reset = true) }
+        }
+    }
+
+    fun toggleLike(item: ReplyItem) {
+        viewModelScope.launch {
+            val next = !item.liked
+            videoRepo.likeReply(item.oid, item.type, item.rpid, next).onSuccess {
+                if (rootReply.value?.rpid == item.rpid) {
+                    rootReply.update { cur ->
+                        cur?.copy(liked = next, likeCount = (cur.likeCount + if (next) 1 else -1).coerceAtLeast(0))
+                    }
+                }
+                subReplies.update { list ->
+                    list.map {
+                        if (it.rpid == item.rpid) {
+                            it.copy(liked = next, likeCount = (it.likeCount + if (next) 1 else -1).coerceAtLeast(0))
+                        } else it
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReplyDetailScreen(
+    oid: Long,
+    type: Int,
+    rootRpid: Long,
+    initialUpMid: Long = 0L,
+    onOpenUser: (Long) -> Unit,
+    viewModel: ReplyDetailViewModel = hiltViewModel()
+) {
+    val root by viewModel.rootReply.collectAsStateWithLifecycle()
+    val list by viewModel.subReplies.collectAsStateWithLifecycle()
+    val totalCount by viewModel.totalCount.collectAsStateWithLifecycle()
+    val fetchedUpMid by viewModel.upMid.collectAsStateWithLifecycle()
+    val isEnd by viewModel.isEnd.collectAsStateWithLifecycle()
+    val loading by viewModel.loading.collectAsStateWithLifecycle()
+    val loadingMore by viewModel.loadingMore.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+
+    val resolvedUpMid = if (fetchedUpMid > 0L) fetchedUpMid else initialUpMid
+
+    LaunchedEffect(oid, type, rootRpid) { viewModel.load(oid, type, rootRpid, reset = true) }
+
+    when {
+        loading && root == null && list.isEmpty() -> WearLoadingBox("加载评论详情...")
+        error != null && root == null && list.isEmpty() -> WearErrorBox(error!!) {
+            viewModel.load(oid, type, rootRpid, reset = true)
+        }
+        else -> BiliListScreen(
+            title = "评论详情",
+            edgeButtonText = if (isEnd) null else if (loadingMore) "加载中..." else "加载更多",
+            onEdgeButtonClick = if (isEnd) null else ({ viewModel.load(oid, type, rootRpid, reset = false) })
+        ) { spec ->
+            root?.let { rootItem ->
+                item(key = "root_${rootItem.rpid}") {
+                    ReplyMd3eCard(
+                        reply = rootItem,
+                        upMid = resolvedUpMid,
+                        isDetail = true,
+                        transformationSpec = spec,
+                        onCardClick = {},
+                        onAvatarClick = { if (rootItem.author.mid > 0L) onOpenUser(rootItem.author.mid) },
+                        onLikeClick = { viewModel.toggleLike(rootItem) }
+                    )
+                }
+            }
+            item {
+                WearRemoteInputButton(
+                    label = "回复评论",
+                    promptHint = "输入回复内容",
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) },
+                    onResult = { viewModel.sendSubReply(oid, type, rootRpid, rootRpid, it) }
+                )
+            }
+            item {
+                val countLabel = if (totalCount > 0) totalCount else list.size
+                ListSubHeader(
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) }
+                ) {
+                    Text("相关回复 ($countLabel)")
+                }
+            }
+            if (list.isEmpty()) {
+                item {
+                    Text(
+                        text = "暂无更多子评论",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            } else {
+                items(list, key = { it.rpid }) { sub ->
+                    ReplyMd3eCard(
+                        reply = sub,
+                        upMid = resolvedUpMid,
+                        isDetail = true,
+                        transformationSpec = spec,
+                        onCardClick = {},
+                        onAvatarClick = { if (sub.author.mid > 0L) onOpenUser(sub.author.mid) },
+                        onLikeClick = { viewModel.toggleLike(sub) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 参考哔哩终端 cell_reply_list.xml 重构的 Wear OS MD3E 评论卡片：
+ * - 头部：左侧圆形头像 + 右侧两行（第1行 UP 标识/大会员昵称/等级；第2行 相对时间与 IP 属地）
+ * - 正文：支持 B 站评论表情（大小表情内联图片）、[置顶] 标签、@高亮、图片缩略图
+ * - 底部：独立点赞按钮 + 回复数，列表页附带最多 2 条子评论预览卡片，点击卡片进入子评论详情
+ */
+@Composable
+private fun TransformingLazyColumnItemScope.ReplyMd3eCard(
+    reply: ReplyItem,
+    upMid: Long,
+    isDetail: Boolean,
+    transformationSpec: TransformationSpec,
+    onCardClick: () -> Unit,
+    onAvatarClick: () -> Unit,
+    onLikeClick: () -> Unit
+) {
+    val isUp = upMid > 0L && reply.author.mid == upMid
+    val nameColor = remember(reply.author.isVip, reply.author.vipNicknameColor) {
+        if (reply.author.isVip) {
+            runCatching {
+                if (reply.author.vipNicknameColor.startsWith("#")) {
+                    Color(android.graphics.Color.parseColor(reply.author.vipNicknameColor))
+                } else BiliPink
+            }.getOrDefault(BiliPink)
+        } else {
+            Color.Unspecified
+        }
+    }
+    val metaTimeText = remember(reply.pubTimeText, reply.locationText) {
+        buildString {
+            append(reply.pubTimeText)
+            if (reply.locationText.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(reply.locationText)
+            }
+        }
+    }
+
+    Card(
+        onClick = onCardClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .transformedHeight(this, transformationSpec),
+        transformation = remember(transformationSpec) { SurfaceTransformation(transformationSpec) }
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // 1. 头部：头像 + 昵称/等级 + 时间/IP
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BiliUserAvatar(
+                    avatarUrl = reply.author.avatarUrl,
+                    name = reply.author.name,
+                    size = 32.dp,
+                    onClick = onAvatarClick
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isUp) {
+                            Text(
+                                text = "UP",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(BiliUpBadgeBg)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                        Text(
+                            text = reply.author.name.ifBlank { "未知用户" },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (nameColor == Color.Unspecified) MaterialTheme.colorScheme.onSurface else nameColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (reply.author.level >= 0) {
+                            BiliLevelBadge(
+                                level = reply.author.level,
+                                isSeniorMember = reply.author.isSeniorMember,
+                                height = 14.dp
+                            )
+                        }
+                    }
+                    if (metaTimeText.isNotBlank() || reply.medalName.isNotBlank()) {
+                        Spacer(Modifier.height(1.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (metaTimeText.isNotBlank()) {
+                                Text(
+                                    text = metaTimeText,
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                            if (reply.medalName.isNotBlank()) {
+                                Text(
+                                    text = "${reply.medalName}${reply.medalLevel}",
+                                    fontSize = 9.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0x8C9EBAE8))
+                                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 评论正文（含内联表情、置顶标识、@高亮）
+            Spacer(Modifier.height(6.dp))
+            RichReplyText(
+                content = reply.content,
+                emotes = reply.emotes,
+                isTop = reply.isTop,
+                atNames = reply.atNameToMid.keys,
+                fontSize = 13.sp,
+                lineHeight = 18.5.sp
+            )
+
+            // 3. 评论配图缩略图（若有）
+            if (reply.pictures.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(78.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    AsyncImage(
+                        model = toWearThumbUrl(reply.pictures.first(), 280, 160),
+                        contentDescription = "评论图片",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (reply.pictures.size > 1) {
+                        Text(
+                            text = "共${reply.pictures.size}张图",
+                            fontSize = 10.sp,
+                            color = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0x99000000))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+
+            // 4. 底部互动栏（独立点赞 + UP主觉得很赞 + 回复数）
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onLikeClick)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (reply.liked) BiliIcons.ThumbUp else BiliIcons.ThumbUpOffAlt,
+                            contentDescription = "点赞",
+                            modifier = Modifier.size(13.dp),
+                            tint = if (reply.liked) BiliPink else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = FormatUtil.toWan(reply.likeCount.toLong()),
+                            fontSize = 11.sp,
+                            color = if (reply.liked) BiliPink else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (reply.upLiked) {
+                        Text(
+                            text = "UP觉得很赞",
+                            fontSize = 9.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                if (!isDetail) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = BiliIcons.ChatBubbleOutline,
+                            contentDescription = "查看子评论",
+                            modifier = Modifier.size(12.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (reply.replyCount > 0) FormatUtil.toWan(reply.replyCount.toLong()) else "回复",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 5. 子评论预览卡片（参考哔哩终端 repliesCard）
+            if (!isDetail && (reply.replyCount > 0 || reply.childReplies.isNotEmpty())) {
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    reply.childReplies.take(2).forEach { child ->
+                        RichReplyText(
+                            content = child.content,
+                            emotes = child.emotes,
+                            prefixAuthor = child.author.name,
+                            isPrefixUp = upMid > 0L && child.author.mid == upMid,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 2
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (reply.upReplied) {
+                                "UP主在内 共${FormatUtil.toWan(reply.replyCount.toLong())}条回复"
+                            } else {
+                                "共${FormatUtil.toWan(reply.replyCount.toLong())}条回复"
+                            },
+                            fontSize = 11.sp,
+                            color = BiliPink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = BiliIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = BiliPink
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 支持 B 站评论大小表情内联图片渲染、[置顶] 标签与 @提及高亮的富文本组件
+ */
+@Composable
+private fun RichReplyText(
+    content: String,
+    emotes: List<ReplyEmote>,
+    isTop: Boolean = false,
+    atNames: Set<String> = emptySet(),
+    prefixAuthor: String? = null,
+    isPrefixUp: Boolean = false,
+    fontSize: TextUnit = 13.sp,
+    lineHeight: TextUnit = 18.sp,
+    maxLines: Int = Int.MAX_VALUE
+) {
+    val context = LocalContext.current
+    val textColor = MaterialTheme.colorScheme.onSurface
+    val subAuthorColor = MaterialTheme.colorScheme.secondary
+
+    val emoteMap = remember(emotes) { emotes.associateBy { it.key } }
+    val sortedEmoteKeys = remember(emotes) {
+        emotes.map { it.key }.filter { it.isNotEmpty() }.distinct().sortedByDescending { it.length }
+    }
+
+    val annotated = remember(content, sortedEmoteKeys, isTop, atNames, prefixAuthor, isPrefixUp) {
+        buildAnnotatedString {
+            if (!prefixAuthor.isNullOrBlank()) {
+                if (isPrefixUp) {
+                    withStyle(SpanStyle(color = BiliPink, fontWeight = FontWeight.Bold)) {
+                        append("[UP] ")
+                    }
+                }
+                withStyle(SpanStyle(color = subAuthorColor, fontWeight = FontWeight.Medium)) {
+                    append(prefixAuthor)
+                    append("：")
+                }
+            }
+            if (isTop) {
+                withStyle(SpanStyle(color = BiliPink, fontWeight = FontWeight.Bold)) {
+                    append("[置顶] ")
+                }
+            }
+
+            if (sortedEmoteKeys.isEmpty()) {
+                appendWithAtHighlight(content, atNames)
+            } else {
+                var idx = 0
+                val len = content.length
+                val buffer = StringBuilder()
+                while (idx < len) {
+                    var matchedKey: String? = null
+                    if (content[idx] == '[') {
+                        for (k in sortedEmoteKeys) {
+                            if (content.startsWith(k, idx)) {
+                                matchedKey = k
+                                break
+                            }
+                        }
+                    }
+                    if (matchedKey != null) {
+                        if (buffer.isNotEmpty()) {
+                            appendWithAtHighlight(buffer.toString(), atNames)
+                            buffer.setLength(0)
+                        }
+                        appendInlineContent(id = matchedKey, alternateText = matchedKey)
+                        idx += matchedKey.length
+                    } else {
+                        buffer.append(content[idx])
+                        idx++
+                    }
+                }
+                if (buffer.isNotEmpty()) {
+                    appendWithAtHighlight(buffer.toString(), atNames)
+                }
+            }
+        }
+    }
+
+    val inlineContent = remember(emoteMap, fontSize) {
+        emoteMap.mapValues { (_, emote) ->
+            val iconSp = if (emote.size >= 2) (fontSize.value * 2.3f).sp else (fontSize.value * 1.32f).sp
+            val reqPx = if (emote.size >= 2) 112 else 64
+            val resolvedUrl = normalizeBiliImageUrl(emote.url)
+            InlineTextContent(
+                placeholder = Placeholder(
+                    width = iconSp,
+                    height = iconSp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                val req = remember(context, resolvedUrl, reqPx) {
+                    ImageRequest.Builder(context)
+                        .data(resolvedUrl)
+                        .size(reqPx, reqPx)
+                        .build()
+                }
+                AsyncImage(
+                    model = req,
+                    contentDescription = emote.key,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+
+    Text(
+        text = annotated,
+        inlineContent = inlineContent,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        letterSpacing = 0.1.sp,
+        color = textColor,
+        maxLines = maxLines,
+        overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis
+    )
+}
+
+private fun androidx.compose.ui.text.AnnotatedString.Builder.appendWithAtHighlight(
+    segment: String,
+    atNames: Set<String>
+) {
+    if (segment.isEmpty()) return
+    if (atNames.isEmpty() && !segment.contains('@')) {
+        append(segment)
+        return
+    }
+    val replyPrefixRegex = Regex("回复 @[^\\s:：]+\\s*[:：]|@[^\\s:：@]+")
+    var last = 0
+    for (match in replyPrefixRegex.findAll(segment)) {
+        val range = match.range
+        if (range.first > last) {
+            append(segment.substring(last, range.first))
+        }
+        val matched = match.value
+        val atIdx = matched.indexOf('@')
+        if (atIdx > 0) {
+            append(matched.substring(0, atIdx))
+            withStyle(SpanStyle(color = BiliMentionBlue)) {
+                append(matched.substring(atIdx))
+            }
+        } else {
+            withStyle(SpanStyle(color = BiliMentionBlue)) {
+                append(matched)
+            }
+        }
+        last = range.last + 1
+    }
+    if (last < segment.length) {
+        append(segment.substring(last))
     }
 }
 

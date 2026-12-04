@@ -3,7 +3,6 @@ package cn.satinau.bilitanuki
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.graphics.Bitmap
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -17,7 +16,6 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowHardware
-import coil3.request.bitmapConfig
 import coil3.request.crossfade
 import cn.satinau.bilitanuki.core.util.CrashHandler
 import cn.satinau.bilitanuki.worker.UnreadSyncWorker
@@ -72,7 +70,6 @@ class BiliWearApplication : Application(), Configuration.Provider, SingletonImag
                     .maxSizeBytes(32L * 1024 * 1024)
                     .build()
             }
-            .bitmapConfig(Bitmap.Config.RGB_565)
             .allowHardware(true)
             .crossfade(false)
             .build()

@@ -352,16 +352,66 @@ class VideoRepository @Inject constructor(
         api.sendDanmaku(cid = cid, msg = text, progressMs = progressMs, csrf = prefs.current().csrf)
     }
 
-    suspend fun getReplies(oid: Long, type: Int = 1, next: Int = 0): Result<List<ReplyItem>> = bgCatching {
-        val replies = api.getReplies(oid = oid, type = type, next = next).jsonObject.obj("data")?.arr("replies")
-            ?: return@bgCatching emptyList()
-        replies.map { parseReply(it.jsonObject, oid, type) }
+    suspend fun getReplies(
+        oid: Long,
+        type: Int = 1,
+        mode: Int = 3,
+        offset: String = ""
+    ): Result<ReplyPageResult> = bgCatching {
+        val paginationStr = buildJsonObject { put("offset", offset) }.toString()
+        val data = api.getReplies(oid = oid, type = type, mode = mode, paginationStr = paginationStr)
+            .jsonObject.obj("data") ?: return@bgCatching ReplyPageResult()
+        val cursor = data.obj("cursor")
+        val totalCount = cursor?.int("all_count") ?: 0
+        val isBegin = cursor?.bool("is_begin", offset.isEmpty()) ?: offset.isEmpty()
+        val nextOffset = cursor?.obj("pagination_reply")?.str("next_offset").orEmpty()
+        val isEnd = (cursor?.bool("is_end", false) ?: false) || nextOffset.isBlank()
+        val upMid = data.obj("upper")?.lng("mid") ?: 0L
+
+        val topReplies = if (isBegin && offset.isEmpty()) {
+            data.arr("top_replies").map {
+                parseReply(it.jsonObject, oid, type, isRoot = true, forceTop = true)
+            }
+        } else {
+            emptyList()
+        }
+        val normalReplies = data.arr("replies").map {
+            parseReply(it.jsonObject, oid, type, isRoot = true)
+        }
+
+        ReplyPageResult(
+            replies = (topReplies + normalReplies).distinctBy { it.rpid },
+            totalCount = totalCount,
+            upMid = upMid,
+            nextOffset = nextOffset,
+            isEnd = isEnd
+        )
     }
 
-    suspend fun getSubReplies(oid: Long, type: Int, root: Long, page: Int = 1): Result<List<ReplyItem>> = bgCatching {
-        val replies = api.getSubReplies(oid, type, root, page).jsonObject.obj("data")?.arr("replies")
-            ?: return@bgCatching emptyList()
-        replies.map { parseReply(it.jsonObject, oid, type) }
+    suspend fun getSubReplies(
+        oid: Long,
+        type: Int,
+        root: Long,
+        page: Int = 1,
+        sort: Int = 0
+    ): Result<SubReplyPageResult> = bgCatching {
+        val data = api.getSubReplies(oid = oid, type = type, root = root, page = page, sort = sort)
+            .jsonObject.obj("data") ?: return@bgCatching SubReplyPageResult()
+        val rootReply = data.obj("root")?.let { parseReply(it, oid, type, isRoot = true) }
+        val pageObj = data.obj("page")
+        val totalCount = pageObj?.int("count") ?: rootReply?.replyCount ?: 0
+        val pageSize = (pageObj?.int("size") ?: 20).coerceAtLeast(1)
+        val upMid = data.obj("upper")?.lng("mid") ?: 0L
+        val subList = data.arr("replies").map { parseReply(it.jsonObject, oid, type, isRoot = false) }
+        val isEnd = subList.isEmpty() || page * pageSize >= totalCount
+
+        SubReplyPageResult(
+            rootReply = rootReply,
+            replies = subList,
+            totalCount = totalCount,
+            upMid = upMid,
+            isEnd = isEnd
+        )
     }
 
     suspend fun sendReply(oid: Long, type: Int, message: String, root: Long = 0L, parent: Long = 0L): Result<Unit> = bgCatching {
@@ -399,26 +449,85 @@ class VideoRepository @Inject constructor(
         InteractionState(title = data.str("title"), edgeId = edgeId, choices = choices, hiddenVars = vars)
     }
 
-    private fun parseReply(obj: JsonObject, oid: Long, type: Int): ReplyItem {
+    private fun parseReply(
+        obj: JsonObject,
+        oid: Long,
+        type: Int,
+        isRoot: Boolean = true,
+        forceTop: Boolean = false
+    ): ReplyItem {
         val member = obj.obj("member")
+        val vipObj = member?.obj("vip")
         val medal = member?.obj("fans_detail")
+        val contentObj = obj.obj("content")
+        val replyCtrl = obj.obj("reply_control")
+        val upAction = obj.obj("up_action")
+
+        val rawLocation = replyCtrl?.str("location").orEmpty()
+        val cleanLocation = rawLocation
+            .removePrefix("IP属地：")
+            .removePrefix("IP属地:")
+            .trim()
+
+        val emotes = contentObj?.obj("emote")?.entries?.mapNotNull { (emoteKey, emoteVal) ->
+            val eo = emoteVal as? JsonObject ?: return@mapNotNull null
+            val url = eo.str("url").ifBlank { eo.str("gif_url") }
+            if (emoteKey.isBlank() || url.isBlank()) return@mapNotNull null
+            val size = (eo.obj("meta")?.int("size", 1) ?: 1).coerceIn(1, 2)
+            ReplyEmote(key = emoteKey, url = url, size = size)
+        }.orEmpty()
+
+        val pictures = if (isRoot) {
+            contentObj?.arr("pictures")?.mapNotNull { p ->
+                p.jsonObject.str("img_src").takeIf { it.isNotBlank() }
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
+
+        val atMap = contentObj?.obj("at_name_to_mid")?.entries?.mapNotNull { (name, midEl) ->
+            val midVal = midEl.takeUnless { it is JsonNull }?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            name to midVal
+        }?.toMap().orEmpty()
+
+        val childPreviews = if (isRoot) {
+            obj.arr("replies").take(3).map { childEl ->
+                parseReply(childEl.jsonObject, oid, type, isRoot = false)
+            }
+        } else {
+            emptyList()
+        }
+
         return ReplyItem(
             rpid = obj.lng("rpid"),
-            oid = oid,
+            oid = obj.lng("oid", oid),
             type = type,
+            root = obj.lng("root"),
+            parent = obj.lng("parent"),
             author = UserSummary(
                 mid = member?.lng("mid") ?: 0L,
                 name = member?.str("uname").orEmpty(),
                 avatarUrl = member?.str("avatar").orEmpty(),
-                isVip = (member?.obj("vip")?.int("vipStatus") ?: 0) == 1
+                level = member?.obj("level_info")?.int("current_level") ?: 0,
+                isSeniorMember = (member?.int("is_senior_member") ?: 0) == 1,
+                isVip = (vipObj?.int("vipStatus") ?: 0) == 1,
+                vipNicknameColor = vipObj?.str("nickname_color").orEmpty()
             ),
-            content = obj.obj("content")?.str("message").orEmpty(),
-            pubTimeText = FormatUtil.formatTimestamp(obj.lng("ctime")),
+            content = FormatUtil.unescapeHtml(contentObj?.str("message").orEmpty()),
+            pubTimeText = FormatUtil.formatReplyTime(obj.lng("ctime"), replyCtrl?.str("time_desc").orEmpty()),
+            locationText = cleanLocation,
             likeCount = obj.int("like"),
             liked = obj.int("action") == 1,
-            replyCount = obj.int("rcount"),
+            replyCount = obj.int("rcount").coerceAtLeast(childPreviews.size),
+            upLiked = upAction?.bool("like") ?: false,
+            upReplied = upAction?.bool("reply") ?: false,
+            isTop = forceTop || (replyCtrl?.bool("is_up_top") ?: false),
             medalName = medal?.str("medal_name").orEmpty(),
-            medalLevel = medal?.int("level") ?: 0
+            medalLevel = medal?.int("level") ?: 0,
+            emotes = emotes,
+            pictures = pictures,
+            atNameToMid = atMap,
+            childReplies = childPreviews
         )
     }
 }
@@ -476,6 +585,7 @@ class SocialRepository @Inject constructor(
                 title = o.str("title"),
                 uname = o.str("uname"),
                 coverUrl = o.str("cover"),
+                avatarUrl = o.str("face"),
                 areaName = o.str("area_name"),
                 onlineCount = o.lng("online")
             )
@@ -490,6 +600,7 @@ class SocialRepository @Inject constructor(
                 title = o.str("title"),
                 uname = o.str("uname"),
                 coverUrl = o.str("pic").ifBlank { o.str("face") },
+                avatarUrl = o.str("face"),
                 areaName = o.str("area_name_v2"),
                 isLiving = o.int("live_status") == 1
             )
@@ -540,25 +651,79 @@ class SocialRepository @Inject constructor(
         }
     }
 
+    suspend fun searchUsers(keyword: String, page: Int = 1): Result<List<UserSummary>> = bgCatching {
+        if (keyword.isNotBlank()) searchHistoryDao.upsert(SearchHistoryEntity(keyword.trim()))
+        val results = api.searchByType(keyword, "bili_user", page).jsonObject.obj("data")?.arr("result")
+            ?: return@bgCatching emptyList()
+        results.map { el ->
+            val o = el.jsonObject
+            UserSummary(
+                mid = o.lng("mid"),
+                name = o.str("uname").replace(HTML_TAG_REGEX, ""),
+                avatarUrl = o.str("upic").ifBlank { o.str("face") },
+                sign = o.str("usign"),
+                level = o.int("level"),
+                followerCount = o.lng("fans")
+            )
+        }
+    }
+
     private fun parseDynamic(obj: JsonObject): DynamicItem {
         val modules = obj.obj("modules")
         val author = modules?.obj("module_author")
         val dynamic = modules?.obj("module_dynamic")
         val stat = modules?.obj("module_stat")
         val major = dynamic?.obj("major")
-        val archive = major?.obj("archive")
-        val linkedVideo = archive?.let {
-            VideoCard(
-                aid = it.str("aid").toLongOrNull() ?: 0L,
-                bvid = it.str("bvid"),
-                title = it.str("title"),
-                upName = author?.str("name").orEmpty(),
-                coverUrl = it.str("cover"),
-                durationText = it.str("duration_text")
-            )
+        val majorType = major?.str("type").orEmpty()
+
+        val videoObj = when (majorType) {
+            "MAJOR_TYPE_ARCHIVE" -> major?.obj("archive")
+            "MAJOR_TYPE_UGC_SEASON" -> major?.obj("ugc_season")
+            else -> major?.obj("archive") ?: major?.obj("ugc_season")
         }
-        val opusImages = major?.obj("opus")?.arr("pics")?.map { it.jsonObject.str("url") }.orEmpty()
-        val drawImages = major?.obj("draw")?.arr("items")?.map { it.jsonObject.str("src") }.orEmpty()
+        val pgcObj = major?.obj("pgc")
+        val linkedVideo = when {
+            videoObj != null -> {
+                val playText = videoObj.obj("stat")?.str("play").orEmpty()
+                VideoCard(
+                    aid = videoObj.str("aid").toLongOrNull() ?: videoObj.lng("aid"),
+                    bvid = videoObj.str("bvid"),
+                    title = FormatUtil.unescapeHtml(videoObj.str("title")),
+                    upName = author?.str("name").orEmpty(),
+                    viewText = if (playText.isNotBlank()) "${playText}观看" else "",
+                    coverUrl = videoObj.str("cover"),
+                    durationText = videoObj.str("duration_text")
+                )
+            }
+            pgcObj != null -> VideoCard(
+                aid = pgcObj.lng("epid"),
+                title = FormatUtil.unescapeHtml(pgcObj.str("title")),
+                upName = author?.str("name").orEmpty(),
+                viewText = pgcObj.obj("stat")?.str("play").orEmpty(),
+                coverUrl = pgcObj.str("cover"),
+                isBangumi = true
+            )
+            else -> null
+        }
+
+        val opusObj = major?.obj("opus")
+        val opusTitle = opusObj?.str("title").orEmpty().takeUnless { it == "null" }.orEmpty()
+        val opusImages = opusObj?.arr("pics")?.mapNotNull { it.jsonObject.str("url").takeIf(String::isNotBlank) }.orEmpty()
+        val drawImages = major?.obj("draw")?.arr("items")?.mapNotNull { it.jsonObject.str("src").takeIf(String::isNotBlank) }.orEmpty()
+
+        // 参考哔哩终端 DynamicApi：优先从 rich_text_nodes 提取正文，再回退 desc.text / opus.summary
+        val descText = extractRichNodesText(dynamic?.obj("desc")?.arr("rich_text_nodes"))
+            .ifBlank { dynamic?.obj("desc")?.str("text").orEmpty() }
+        val opusText = extractRichNodesText(opusObj?.obj("summary")?.arr("rich_text_nodes"))
+            .ifBlank { opusObj?.obj("summary")?.str("text").orEmpty() }
+        val resolvedText = FormatUtil.unescapeHtml(
+            descText.ifBlank { opusText }.ifBlank {
+                if (obj.str("type") == "DYNAMIC_TYPE_NONE") "[动态不存在]" else ""
+            }
+        )
+
+        val forwardedItem = obj.obj("orig")?.let { parseDynamic(it) }
+
         return DynamicItem(
             id = obj.str("id_str"),
             type = obj.str("type"),
@@ -568,15 +733,28 @@ class SocialRepository @Inject constructor(
                 avatarUrl = author?.str("face").orEmpty()
             ),
             pubTimeText = author?.str("pub_time").orEmpty(),
-            text = dynamic?.obj("desc")?.str("text").orEmpty()
-                .ifBlank { major?.obj("opus")?.obj("summary")?.str("text").orEmpty() },
+            title = FormatUtil.unescapeHtml(opusTitle),
+            text = resolvedText,
             images = opusImages.ifEmpty { drawImages },
             linkedVideo = linkedVideo,
+            forwarded = forwardedItem,
+            opusId = if (majorType == "MAJOR_TYPE_OPUS") obj.str("id_str").toLongOrNull() ?: 0L else 0L,
             commentId = obj.obj("basic")?.str("comment_id_str")?.toLongOrNull() ?: 0L,
             commentType = obj.obj("basic")?.int("comment_type", 17) ?: 17,
             likeCount = stat?.obj("like")?.int("count") ?: 0,
             commentCount = stat?.obj("comment")?.int("count") ?: 0
         )
+    }
+
+    private fun extractRichNodesText(nodes: JsonArray?): String {
+        if (nodes == null || nodes.isEmpty()) return ""
+        return buildString {
+            nodes.forEach { el ->
+                val node = el.jsonObject
+                val part = node.str("orig_text").ifBlank { node.str("text") }
+                if (part.isNotEmpty()) append(part)
+            }
+        }.trim()
     }
 }
 
@@ -587,15 +765,38 @@ class UserRepository @Inject constructor(
     private val prefs: AppPreferencesRepository
 ) {
     suspend fun getUserInfo(mid: Long): Result<UserSummary> = bgCatching {
+        // 参考哔哩终端优先使用 /x/web-interface/card 避免空间接口 -352 风控导致头像与昵称无法加载
+        val cardData = runCatching { api.getUserCard(mid).jsonObject.obj("data") }.getOrNull()
+        val card = cardData?.obj("card")
+        if (card != null) {
+            val vip = card.obj("vip")
+            return@bgCatching UserSummary(
+                mid = card.lng("mid", mid),
+                name = card.str("name"),
+                avatarUrl = card.str("face"),
+                sign = card.str("sign"),
+                level = card.obj("level_info")?.int("current_level") ?: 0,
+                isSeniorMember = card.int("is_senior_member") == 1,
+                isVip = (vip?.int("status") ?: 0) == 1,
+                vipNicknameColor = vip?.str("nickname_color").orEmpty(),
+                followerCount = cardData.lng("follower"),
+                followingCount = card.lng("attention"),
+                isFollowed = cardData.bool("following")
+            )
+        }
+
         val acc = api.getUserInfo(mid).jsonObject.obj("data") ?: error("用户不存在")
         val stat = bgCatching { api.getUserRelationStat(mid).jsonObject.obj("data") }.getOrNull()
+        val vip = acc.obj("vip")
         UserSummary(
             mid = acc.lng("mid", mid),
             name = acc.str("name"),
             avatarUrl = acc.str("face"),
             sign = acc.str("sign"),
             level = acc.int("level"),
-            isVip = (acc.obj("vip")?.int("status") ?: 0) == 1,
+            isSeniorMember = acc.int("is_senior_member") == 1,
+            isVip = (vip?.int("status") ?: 0) == 1,
+            vipNicknameColor = vip?.str("nickname_color").orEmpty(),
             followerCount = stat?.lng("follower") ?: 0L,
             followingCount = stat?.lng("following") ?: 0L,
             isFollowed = acc.bool("is_followed")
@@ -803,39 +1004,104 @@ class MessageRepository @Inject constructor(
             val item = o.obj("item")
             NoticeItem(
                 id = o.lng("id"),
+                mid = user?.lng("mid") ?: 0L,
                 userName = user?.str("nickname").orEmpty(),
                 avatarUrl = user?.str("avatar").orEmpty(),
                 title = item?.str("title").orEmpty(),
                 content = item?.str("source_content").orEmpty(),
-                timeText = FormatUtil.formatTimestamp(o.lng("reply_time").takeIf { it > 0 } ?: o.lng("like_time"))
+                timeText = FormatUtil.formatReplyTime(o.lng("reply_time").takeIf { it > 0 } ?: o.lng("like_time"))
             )
         }
     }
 
     suspend fun getPrivateSessions(): Result<List<PrivateSession>> = bgCatching {
-        api.getPrivateSessions().jsonObject.obj("data")?.arr("session_list")?.map { el ->
-            val o = el.jsonObject
+        val rawSessions = api.getPrivateSessions().jsonObject.obj("data")?.arr("session_list")
+            ?.map { it.jsonObject }
+            ?.filter { it.lng("talker_id") > 0L }
+            .orEmpty()
+        val userMap = fetchUserBriefMap(rawSessions.map { it.lng("talker_id") })
+        rawSessions.map { o ->
+            val tid = o.lng("talker_id")
+            val user = userMap[tid]
+            val lastMsg = o.obj("last_msg")
             PrivateSession(
-                talkerId = o.lng("talker_id"),
-                name = "UID ${o.lng("talker_id")}",
-                avatarUrl = "",
-                lastMessage = o.obj("last_msg")?.str("content").orEmpty(),
+                talkerId = tid,
+                name = user?.first?.takeIf { it.isNotBlank() } ?: "UID $tid",
+                avatarUrl = user?.second.orEmpty(),
+                lastMessage = parsePrivateMsgPreview(lastMsg?.int("msg_type") ?: 1, lastMsg?.str("content").orEmpty()),
                 unreadCount = o.int("unread_count"),
                 timestamp = o.lng("session_ts")
             )
-        }.orEmpty()
+        }
     }
 
     suspend fun getPrivateMessages(talkerId: Long): Result<List<PrivateMessage>> = bgCatching {
-        api.getPrivateMessages(talkerId).jsonObject.obj("data")?.arr("messages")?.map { el ->
-            val o = el.jsonObject
+        val myMid = prefs.current().mid
+        val rawList = api.getPrivateMessages(talkerId).jsonObject.obj("data")?.arr("messages")
+            ?.map { it.jsonObject }
+            .orEmpty()
+        val uids = buildSet {
+            if (talkerId > 0L) add(talkerId)
+            if (myMid > 0L) add(myMid)
+            rawList.forEach { add(it.lng("sender_uid")) }
+        }
+        val userMap = fetchUserBriefMap(uids)
+        rawList.map { o ->
+            val senderUid = o.lng("sender_uid")
+            val user = userMap[senderUid]
             PrivateMessage(
                 msgKey = o.lng("msg_key"),
-                senderUid = o.lng("sender_uid"),
-                content = o.str("content"),
+                senderUid = senderUid,
+                senderName = user?.first?.takeIf { it.isNotBlank() } ?: "UID $senderUid",
+                senderAvatarUrl = user?.second.orEmpty(),
+                content = parsePrivateMsgPreview(o.int("msg_type", 1), o.str("content")),
                 timestamp = o.lng("timestamp")
             )
-        }.orEmpty()
+        }.reversed()
+    }
+
+    private suspend fun fetchUserBriefMap(uids: Collection<Long>): Map<Long, Pair<String, String>> {
+        val validUids = uids.filter { it > 0L }.distinct()
+        if (validUids.isEmpty()) return emptyMap()
+        val map = mutableMapOf<Long, Pair<String, String>>()
+        runCatching {
+            val dataEl = api.getUserCards(validUids.joinToString(",")).jsonObject["data"]
+            when (dataEl) {
+                is JsonArray -> dataEl.forEach { item ->
+                    val u = item.jsonObject
+                    val mid = u.lng("mid")
+                    if (mid > 0L) map[mid] = u.str("name") to u.str("face")
+                }
+                is JsonObject -> dataEl.values.forEach { item ->
+                    val u = (item as? JsonObject) ?: return@forEach
+                    val mid = u.lng("mid")
+                    if (mid > 0L) map[mid] = u.str("name") to u.str("face")
+                }
+                else -> Unit
+            }
+        }
+        return map
+    }
+
+    private fun parsePrivateMsgPreview(msgType: Int, rawContent: String): String {
+        if (rawContent.isBlank()) return ""
+        return when (msgType) {
+            2 -> "[图片消息]"
+            5 -> "[撤回消息]"
+            else -> {
+                if (rawContent.startsWith("{") && rawContent.endsWith("}")) {
+                    runCatching {
+                        val obj = Json.parseToJsonElement(rawContent).jsonObject
+                        obj.str("content")
+                            .ifBlank { obj.str("title") }
+                            .ifBlank { obj.str("reply_content") }
+                            .ifBlank { rawContent }
+                    }.getOrDefault(rawContent)
+                } else {
+                    rawContent
+                }
+            }
+        }
     }
 
     suspend fun sendPrivateMessage(receiverId: Long, text: String): Result<Unit> = bgCatching {

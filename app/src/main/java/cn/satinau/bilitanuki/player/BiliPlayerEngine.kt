@@ -6,8 +6,14 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -140,45 +146,134 @@ object DanmakuXmlParser {
     }
 }
 
+private data class ScheduledDanmaku(
+    val item: DanmakuItem,
+    val lane: Int
+)
+
 /**
- * 纯 Compose Canvas 轻量级手表弹幕层，适配圆形表盘安全显示区域
+ * 纯 Compose Canvas 高帧率（60fps）手表弹幕层：
+ * - 使用 withFrameNanos 独立驱动帧时钟，仅在 Canvas 绘制阶段读取时间，避免父级重组导致掉帧
+ * - 预先分配固定轨道并用二分查找定位活跃弹幕，彻底消除轨道跳变与全量遍历卡顿
  */
 @Composable
 fun DanmakuOverlayCanvas(
     danmakuList: List<DanmakuItem>,
-    currentPositionMs: Long,
-    opacity: Float = 0.85f,
+    exoPlayer: ExoPlayer,
+    isDraggingSeek: Boolean = false,
+    dragTargetMs: Long = 0L,
+    opacity: Float = 0.88f,
     fontScale: Float = 1.0f,
     modifier: Modifier = Modifier
 ) {
-    val textMeasurer = rememberTextMeasurer()
-    val windowMs = 6000L
-    val activeItems = danmakuList.filter {
-        val delta = currentPositionMs - it.timeMs
-        delta in 0L..windowMs
-    }.take(8)
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val windowMs = 6500L
+    val laneCount = 4
+
+    // 预分配固定轨道并过滤拥挤重叠弹幕，确保每条弹幕均从右边缘完整进入并滚出左边缘，不会中途从左半屏突然跳出
+    val scheduled = remember(danmakuList) {
+        val laneFreeAt = LongArray(laneCount) { Long.MIN_VALUE }
+        val minGapMs = 1600L
+        val accepted = ArrayList<ScheduledDanmaku>(danmakuList.size.coerceAtMost(512))
+        for (item in danmakuList) {
+            var freeLane = -1
+            for (l in 0 until laneCount) {
+                if (laneFreeAt[l] <= item.timeMs) {
+                    freeLane = l
+                    break
+                }
+            }
+            if (freeLane >= 0) {
+                laneFreeAt[freeLane] = item.timeMs + minGapMs + (item.text.length.coerceAtMost(24) * 65L)
+                accepted.add(ScheduledDanmaku(item = item, lane = freeLane))
+            }
+        }
+        accepted
+    }
+
+    val framePosMs = remember(exoPlayer) { mutableLongStateOf(exoPlayer.currentPosition.coerceAtLeast(0L)) }
+
+    LaunchedEffect(exoPlayer, isDraggingSeek, dragTargetMs) {
+        if (isDraggingSeek) {
+            framePosMs.longValue = dragTargetMs
+            return@LaunchedEffect
+        }
+        var anchorPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        var anchorNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                val playerPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                if (exoPlayer.isPlaying) {
+                    val speed = exoPlayer.playbackParameters.speed
+                    if (anchorNanos == 0L) {
+                        anchorNanos = frameNanos
+                        anchorPosMs = playerPos
+                    }
+                    val predicted = anchorPosMs + (((frameNanos - anchorNanos) / 1_000_000.0) * speed).toLong()
+                    if (kotlin.math.abs(predicted - playerPos) > 140L) {
+                        anchorPosMs = playerPos
+                        anchorNanos = frameNanos
+                        framePosMs.longValue = playerPos
+                    } else {
+                        framePosMs.longValue = predicted
+                    }
+                } else {
+                    anchorPosMs = playerPos
+                    anchorNanos = frameNanos
+                    framePosMs.longValue = playerPos
+                }
+            }
+        }
+    }
+
+    val baseShadow = remember {
+        Shadow(color = Color(0xCC000000), offset = Offset(1f, 1f), blurRadius = 2f)
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
-        val laneCount = 4
-        val topSafeMargin = size.height * 0.18f
-        val laneHeight = (size.height * 0.50f) / laneCount
+        if (scheduled.isEmpty()) return@Canvas
+        val nowMs = framePosMs.longValue
+        val minTimeMs = nowMs - windowMs
 
-        activeItems.forEachIndexed { idx, item ->
-            val progress = (currentPositionMs - item.timeMs).toFloat() / windowMs.toFloat()
-            val lane = idx % laneCount
-            val x = size.width * (1f - progress * 1.55f)
-            val y = topSafeMargin + lane * laneHeight
-            val style = TextStyle(
-                color = Color(0xFF000000.toInt() or item.colorInt).copy(alpha = opacity),
-                fontSize = (11f * fontScale).sp
-            )
-            drawText(
-                textMeasurer = textMeasurer,
-                text = item.text,
-                topLeft = androidx.compose.ui.geometry.Offset(x, y),
-                style = style,
-                maxLines = 1
-            )
+        // 二分查找首个可能仍在窗口内的弹幕索引
+        var lo = 0
+        var hi = scheduled.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (scheduled[mid].item.timeMs < minTimeMs) lo = mid + 1 else hi = mid
+        }
+
+        val topSafeMargin = size.height * 0.16f
+        val laneHeight = (size.height * 0.52f) / laneCount
+        var drawn = 0
+        var i = lo
+        while (i < scheduled.size && drawn < 12) {
+            val entry = scheduled[i]
+            val delta = nowMs - entry.item.timeMs
+            if (delta < 0L) break
+            if (delta <= windowMs) {
+                val style = TextStyle(
+                    color = Color(0xFF000000.toInt() or entry.item.colorInt).copy(alpha = opacity),
+                    fontSize = (11.5f * fontScale).sp,
+                    shadow = baseShadow
+                )
+                val layoutResult = textMeasurer.measure(
+                    text = entry.item.text,
+                    style = style,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                val progress = delta.toFloat() / windowMs.toFloat()
+                val totalDistance = size.width + layoutResult.size.width.toFloat()
+                val x = size.width - progress * totalDistance
+                val y = topSafeMargin + entry.lane * laneHeight
+                drawText(
+                    textLayoutResult = layoutResult,
+                    topLeft = Offset(x, y)
+                )
+                drawn++
+            }
+            i++
         }
     }
 }
