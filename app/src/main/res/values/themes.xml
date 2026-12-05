@@ -5,5 +5,7 @@
         <item name="postSplashScreenTheme">@style/Theme.BiliWear</item>
     </style>
 
-    <style name="Theme.BiliWear" parent="android:Theme.DeviceDefault" />
+    <style name="Theme.BiliWear" parent="android:Theme.DeviceDefault">
+        <item name="android:windowSwipeToDismiss">true</item>
+    </style>
 </resources>

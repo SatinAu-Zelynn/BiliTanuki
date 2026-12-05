@@ -90,7 +90,7 @@ data class UserPreferences(
 
 @Singleton
 class AppPreferencesRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) {
     private object Keys {
         val COOKIES = stringPreferencesKey("cookies")

@@ -1264,7 +1264,7 @@ class MessageRepository @Inject constructor(
 // ==================== 6. 离线缓存与下载管理仓库 ====================
 @Singleton
 class DownloadRepository @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val dao: DownloadTaskDao
 ) {
     fun observeAllTasks(): Flow<List<DownloadTaskEntity>> = dao.observeAll()

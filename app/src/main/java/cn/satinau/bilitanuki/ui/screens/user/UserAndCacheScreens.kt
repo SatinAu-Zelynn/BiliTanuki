@@ -37,7 +37,7 @@ class UserCenterViewModel @Inject constructor(
     private val userRepo: UserRepository,
     private val socialRepo: SocialRepository,
     private val authRepo: AuthRepository,
-    private val prefsRepo: AppPreferencesRepository
+    prefsRepo: AppPreferencesRepository
 ) : ViewModel() {
     val myMid = prefsRepo.preferencesFlow.map { it.mid }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
     val userProfile = MutableStateFlow<UserSummary?>(null)

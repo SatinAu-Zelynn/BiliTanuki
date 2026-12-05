@@ -22,7 +22,7 @@ import javax.inject.Singleton
 @Singleton
 class WbiSigner @Inject constructor(
     private val prefsRepository: AppPreferencesRepository,
-    @Named("rawOkHttp") private val rawOkHttpClient: OkHttpClient,
+    @param:Named("rawOkHttp") private val rawOkHttpClient: OkHttpClient,
     private val json: Json
 ) {
     private val mutex = Mutex()
