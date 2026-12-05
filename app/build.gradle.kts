@@ -15,7 +15,7 @@ android {
         minSdk = 34 // Wear OS 5 (Android 14) 及以上纯手表架构
         targetSdk = 36 // Wear OS 6 (Android 16)
         versionCode = 1
-        versionName = "0.0.1"
+        versionName = "0.0.2"
 
         ndk {
             // Wear OS 真机均为 ARM 架构，过滤 x86/x86_64 以减小安装包体积

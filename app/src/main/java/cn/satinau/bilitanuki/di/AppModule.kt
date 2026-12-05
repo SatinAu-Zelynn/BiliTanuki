@@ -2,8 +2,12 @@ package cn.satinau.bilitanuki.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import cn.satinau.bilitanuki.core.database.BiliWearDatabase
 import cn.satinau.bilitanuki.core.database.DownloadTaskDao
+import cn.satinau.bilitanuki.core.database.PlaybackProgressDao
+import cn.satinau.bilitanuki.core.database.SavedAccountDao
 import cn.satinau.bilitanuki.core.database.SearchHistoryDao
 import cn.satinau.bilitanuki.core.network.BiliApiService
 import cn.satinau.bilitanuki.core.network.BiliAuthHeaderInterceptor
@@ -86,10 +90,22 @@ object AppModule {
     fun provideBiliApiService(retrofit: Retrofit): BiliApiService =
         retrofit.create(BiliApiService::class.java)
 
+    private val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `saved_accounts` (`mid` INTEGER NOT NULL, `name` TEXT NOT NULL, `avatar` TEXT NOT NULL, `cookies` TEXT NOT NULL, `csrf` TEXT NOT NULL, `accessKey` TEXT NOT NULL, `refreshToken` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`mid`))"
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `playback_progress` (`cid` INTEGER NOT NULL, `aid` INTEGER NOT NULL, `bvid` TEXT NOT NULL, `title` TEXT NOT NULL, `positionMs` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`cid`))"
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): BiliWearDatabase =
         Room.databaseBuilder(context, BiliWearDatabase::class.java, "bili_wear.db")
+            .addMigrations(MIGRATION_1_2)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 
@@ -98,4 +114,10 @@ object AppModule {
 
     @Provides
     fun provideSearchHistoryDao(db: BiliWearDatabase): SearchHistoryDao = db.searchHistoryDao()
+
+    @Provides
+    fun provideSavedAccountDao(db: BiliWearDatabase): SavedAccountDao = db.savedAccountDao()
+
+    @Provides
+    fun providePlaybackProgressDao(db: BiliWearDatabase): PlaybackProgressDao = db.playbackProgressDao()
 }

@@ -36,6 +36,7 @@ object WearRoutes {
     const val LOCAL_CACHE = "local_cache"
     const val DOWNLOAD_LIST = "download_list"
     const val SETTINGS_MAIN = "settings_main"
+    const val ACCOUNTS = "accounts"
     const val SETTINGS_MENU_SORT = "settings_menu_sort"
     const val SETTINGS_PLAYER = "settings_player"
     const val SETTINGS_QUALITY = "settings_quality"
@@ -45,6 +46,7 @@ object WearRoutes {
     const val TUTORIAL = "tutorial"
 
     fun videoInfo(aid: Long, bvid: String) = "video_info/$aid?bvid=${android.net.Uri.encode(bvid)}"
+    fun bangumiDetail(seasonId: Long) = "bangumi/$seasonId"
     fun player(aid: Long, bvid: String, cid: Long, title: String, isLive: Boolean = false, localPath: String = "") =
         "player/$aid/$cid?bvid=${android.net.Uri.encode(bvid)}&title=${android.net.Uri.encode(title)}&isLive=$isLive&localPath=${android.net.Uri.encode(localPath)}"
     fun replies(oid: Long, type: Int, upMid: Long = 0L) = "replies/$oid/$type?upMid=$upMid"
@@ -141,7 +143,17 @@ fun BiliWearApp(
                 )
             }
             composable(WearRoutes.TIMELINE) {
-                TimelineScreen(onOpenSeason = { sid -> navController.navigate(WearRoutes.videoInfo(sid, "")) })
+                TimelineScreen(onOpenSeason = { sid -> navController.navigate(WearRoutes.bangumiDetail(sid)) })
+            }
+            composable("bangumi/{seasonId}") { backStack ->
+                val seasonId = backStack.arguments?.getString("seasonId")?.toLongOrNull() ?: 0L
+                BangumiDetailScreen(
+                    seasonId = seasonId,
+                    onPlayEpisode = { ep ->
+                        val epTitle = if (ep.longTitle.isNotBlank()) "${ep.title} ${ep.longTitle}" else ep.title
+                        navController.navigate(WearRoutes.player(ep.aid, ep.bvid, ep.cid, epTitle))
+                    }
+                )
             }
 
             // 视频详情 / 播放器 / 评论区
@@ -257,7 +269,8 @@ fun BiliWearApp(
                 DynamicFeedScreen(
                     onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.aid, v.bvid)) },
                     onOpenDynamicDetail = { id -> navController.navigate(WearRoutes.dynamicDetail(id)) },
-                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) }
+                    onOpenUser = { mid -> navController.navigate(WearRoutes.userInfo(mid)) },
+                    onOpenLive = { navController.navigate(WearRoutes.LIVE_HOME) }
                 )
             }
             composable("dynamic_detail/{dynamicId}") { backStack ->
@@ -337,7 +350,7 @@ fun BiliWearApp(
                 UserVideoListScreen(
                     mode = UserListMode.BANGUMI,
                     mid = mid,
-                    onOpenVideo = { v -> navController.navigate(WearRoutes.videoInfo(v.seasonId, "")) }
+                    onOpenVideo = { v -> navController.navigate(WearRoutes.bangumiDetail(v.seasonId)) }
                 )
             }
             composable("fav_folders/{mid}") { backStack ->
@@ -398,6 +411,12 @@ fun BiliWearApp(
             // 全量设置中心
             composable(WearRoutes.SETTINGS_MAIN) {
                 SettingsMainScreen(onNavigate = { navController.navigate(it) })
+            }
+            composable(WearRoutes.ACCOUNTS) {
+                AccountManagementScreen(
+                    onAddAccount = { navController.navigate(WearRoutes.LOGIN) },
+                    onSwitched = { navController.popBackStack(WearRoutes.MENU, false) }
+                )
             }
             composable(WearRoutes.SETTINGS_MENU_SORT) { SettingsMenuSortScreen() }
             composable(WearRoutes.SETTINGS_PLAYER) { SettingsPlayerScreen() }

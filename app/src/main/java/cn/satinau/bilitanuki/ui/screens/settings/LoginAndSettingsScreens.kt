@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +32,7 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import cn.satinau.bilitanuki.BuildConfig
 import cn.satinau.bilitanuki.R
+import cn.satinau.bilitanuki.core.database.SavedAccountEntity
 import cn.satinau.bilitanuki.core.datastore.AppPreferencesRepository
 import cn.satinau.bilitanuki.core.datastore.UserPreferences
 import cn.satinau.bilitanuki.core.util.CrashHandler
@@ -42,6 +44,7 @@ import cn.satinau.bilitanuki.ui.components.BiliIcons
 import cn.satinau.bilitanuki.ui.components.BiliLevelBadge
 import cn.satinau.bilitanuki.ui.components.BiliListScreen
 import cn.satinau.bilitanuki.ui.components.BiliUserAvatar
+import cn.satinau.bilitanuki.ui.components.Md3eExpressiveSlider
 import cn.satinau.bilitanuki.ui.components.WearRemoteInputButton
 import cn.satinau.bilitanuki.ui.navigation.WearRoutes
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -181,6 +184,7 @@ class SettingsViewModel @Inject constructor(
     fun setBool(key: String, value: Boolean) = viewModelScope.launch { prefsRepo.updateBoolean(key, value) }
     fun setInt(key: String, value: Int) = viewModelScope.launch { prefsRepo.updateInt(key, value) }
     fun setStr(key: String, value: String) = viewModelScope.launch { prefsRepo.updateString(key, value) }
+    fun setFloat(key: String, value: Float) = viewModelScope.launch { prefsRepo.updateFloat(key, value) }
 
     fun moveMenuItem(index: Int, delta: Int) = viewModelScope.launch {
         val list = prefs.value.menuSortOrder.toMutableList()
@@ -197,6 +201,7 @@ class SettingsViewModel @Inject constructor(
 fun SettingsMainScreen(onNavigate: (String) -> Unit) {
     BiliListScreen(title = "设置中心") { spec ->
         val itemsList = listOf(
+            Triple("账号管理", WearRoutes.ACCOUNTS, BiliIcons.Person),
             Triple("菜单与排序设置", WearRoutes.SETTINGS_MENU_SORT, BiliIcons.Reorder),
             Triple("播放器与弹幕设置", WearRoutes.SETTINGS_PLAYER, BiliIcons.PlayCircle),
             Triple("默认清晰度设置", WearRoutes.SETTINGS_QUALITY, BiliIcons.HighQuality),
@@ -212,6 +217,96 @@ fun SettingsMainScreen(onNavigate: (String) -> Unit) {
                 icon = { Icon(icon, contentDescription = null) },
                 label = { Text(label) }
             )
+        }
+    }
+}
+
+@HiltViewModel
+class AccountManagementViewModel @Inject constructor(
+    private val authRepo: AuthRepository,
+    prefsRepo: AppPreferencesRepository
+) : ViewModel() {
+    val accounts: StateFlow<List<SavedAccountEntity>> = authRepo.observeSavedAccounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val currentMid: StateFlow<Long> = prefsRepo.preferencesFlow.map { it.mid }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+
+    fun switchAccount(mid: Long) = viewModelScope.launch {
+        authRepo.switchAccount(mid)
+    }
+
+    fun removeAccount(mid: Long) = viewModelScope.launch {
+        authRepo.removeSavedAccount(mid)
+    }
+}
+
+@Composable
+fun AccountManagementScreen(
+    onAddAccount: () -> Unit,
+    onSwitched: () -> Unit,
+    viewModel: AccountManagementViewModel = hiltViewModel()
+) {
+    val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val currentMid by viewModel.currentMid.collectAsStateWithLifecycle()
+
+    BiliListScreen(
+        title = "账号管理",
+        edgeButtonText = "添加账号",
+        onEdgeButtonClick = onAddAccount
+    ) { spec ->
+        if (accounts.isEmpty()) {
+            item {
+                Text(
+                    text = "暂无已保存账号\n点击下方按钮登录",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                )
+            }
+        } else {
+            items(accounts, key = { it.mid }) { acc ->
+                val isCurrent = acc.mid == currentMid
+                Card(
+                    onClick = {
+                        if (!isCurrent) {
+                            viewModel.switchAccount(acc.mid)
+                            onSwitched()
+                        }
+                    },
+                    onLongClick = { viewModel.removeAccount(acc.mid) },
+                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) },
+                    colors = if (isCurrent) {
+                        CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                    } else {
+                        CardDefaults.cardColors()
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BiliUserAvatar(avatarUrl = acc.avatar, name = acc.name, size = 34.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = acc.name.ifBlank { "用户${acc.mid}" },
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isCurrent) "当前使用中 · 长按移除" else "UID: ${acc.mid} · 点击切换",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -296,16 +391,6 @@ fun SettingsMenuSortScreen(viewModel: SettingsViewModel = hiltViewModel()) {
 fun SettingsPlayerScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     BiliListScreen(title = "播放器与弹幕") { spec ->
-        val players = listOf("terminalPlayer" to "内置 Media3 播放器", "mtvPlayer" to "小电视播放器", "aliangPlayer" to "凉腕播放器")
-        items(players) { (k, label) ->
-            RadioButton(
-                selected = prefs.selectedPlayer == k,
-                onSelect = { viewModel.setStr("player", k) },
-                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                transformation = remember(spec) { SurfaceTransformation(spec) },
-                label = { Text(label) }
-            )
-        }
         item {
             SwitchButton(
                 checked = prefs.danmakuEnabled,
@@ -314,6 +399,50 @@ fun SettingsPlayerScreen(viewModel: SettingsViewModel = hiltViewModel()) {
                 transformation = remember(spec) { SurfaceTransformation(spec) },
                 label = { Text("默认开启弹幕") }
             )
+        }
+        item {
+            SwitchButton(
+                checked = prefs.rememberDanmakuState,
+                onCheckedChange = { viewModel.setBool("remember_danmaku_state", it) },
+                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                transformation = remember(spec) { SurfaceTransformation(spec) },
+                label = { Text("记忆弹幕开关状态") }
+            )
+        }
+        item {
+            val opacityPct = (prefs.danmakuOpacity * 100).toInt()
+            Card(
+                onClick = {},
+                modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                transformation = remember(spec) { SurfaceTransformation(spec) }
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "弹幕不透明度",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Text(
+                            text = "$opacityPct%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Md3eExpressiveSlider(
+                        value = prefs.danmakuOpacity.coerceIn(0.2f, 1.0f),
+                        onValueChange = { viewModel.setFloat("danmaku_opacity", it) },
+                        valueRange = 0.2f..1.0f,
+                        steps = 7
+                    )
+                }
+            }
         }
         item {
             SwitchButton(
@@ -391,10 +520,16 @@ fun SettingsAboutScreen(
 
     LaunchedEffect(Unit) { viewModel.loadAuthor(APP_AUTHOR_UID) }
 
+    val layoutDirection = LocalLayoutDirection.current
     ScreenScaffold(scrollState = columnState) { contentPadding ->
         TransformingLazyColumn(
             state = columnState,
-            contentPadding = contentPadding,
+            contentPadding = PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = contentPadding.calculateTopPadding(),
+                end = contentPadding.calculateEndPadding(layoutDirection),
+                bottom = contentPadding.calculateBottomPadding() + 36.dp
+            ),
             modifier = Modifier.fillMaxSize()
         ) {
             item(key = "about_app_header") {

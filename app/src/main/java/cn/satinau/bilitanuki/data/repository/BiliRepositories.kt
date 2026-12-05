@@ -6,6 +6,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import cn.satinau.bilitanuki.core.database.DownloadTaskDao
 import cn.satinau.bilitanuki.core.database.DownloadTaskEntity
+import cn.satinau.bilitanuki.core.database.PlaybackProgressDao
+import cn.satinau.bilitanuki.core.database.SavedAccountDao
+import cn.satinau.bilitanuki.core.database.SavedAccountEntity
 import cn.satinau.bilitanuki.core.database.SearchHistoryDao
 import cn.satinau.bilitanuki.core.database.SearchHistoryEntity
 import cn.satinau.bilitanuki.core.datastore.AppPreferencesRepository
@@ -54,7 +57,8 @@ private fun JsonObject.arr(key: String): JsonArray =
 @Singleton
 class AuthRepository @Inject constructor(
     private val api: BiliApiService,
-    private val prefs: AppPreferencesRepository
+    private val prefs: AppPreferencesRepository,
+    private val savedAccountDao: SavedAccountDao
 ) {
     data class QrSession(val qrUrl: String, val qrcodeKey: String)
 
@@ -65,6 +69,8 @@ class AuthRepository @Inject constructor(
         data class Success(val mid: Long) : QrPollStatus
         data class Error(val message: String) : QrPollStatus
     }
+
+    fun observeSavedAccounts(): Flow<List<SavedAccountEntity>> = savedAccountDao.observeAll()
 
     suspend fun generateQrSession(): Result<QrSession> = bgCatching {
         val data = api.generateLoginQr().jsonObject.obj("data") ?: error("获取二维码失败")
@@ -82,6 +88,7 @@ class AuthRepository @Inject constructor(
                 val refreshToken = data.str("refresh_token")
                 prefs.saveAuthSession(cookies, mid, csrf, refreshToken)
                 runCatching { api.requestSsoList(csrf) }
+                saveAccountSnapshot(mid, cookies, csrf, refreshToken)
                 QrPollStatus.Success(mid)
             }
             86101 -> QrPollStatus.WaitingScan
@@ -97,7 +104,41 @@ class AuthRepository @Inject constructor(
             ?: error("Cookie 缺少 DedeUserID")
         val csrf = BiliAuthHeaderInterceptor.extractCookieValue(cleaned, "bili_jct")
         prefs.saveAuthSession(cleaned, mid, csrf)
+        saveAccountSnapshot(mid, cleaned, csrf, "")
         mid
+    }
+
+    private suspend fun saveAccountSnapshot(mid: Long, cookies: String, csrf: String, refreshToken: String) {
+        if (mid <= 0L) return
+        val navData = runCatching { api.getNavInfo().jsonObject.obj("data") }.getOrNull()
+        val name = navData?.str("uname").orEmpty().ifBlank { "用户$mid" }
+        val avatar = navData?.str("face").orEmpty()
+        savedAccountDao.upsert(
+            SavedAccountEntity(
+                mid = mid,
+                name = name,
+                avatar = avatar,
+                cookies = cookies,
+                csrf = csrf,
+                refreshToken = refreshToken,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun switchAccount(mid: Long): Result<Unit> = bgCatching {
+        val account = savedAccountDao.getByMid(mid) ?: error("未找到该账号")
+        prefs.saveAuthSession(account.cookies, account.mid, account.csrf, account.refreshToken)
+        prefs.saveWbiKey("", 0)
+        savedAccountDao.upsert(account.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun removeSavedAccount(mid: Long) {
+        val currentMid = prefs.current().mid
+        savedAccountDao.deleteByMid(mid)
+        if (currentMid == mid) {
+            prefs.clearAuthSession()
+        }
     }
 
     suspend fun logout() = prefs.clearAuthSession()
@@ -120,6 +161,7 @@ class FeedRepository @Inject constructor(
                 bvid = bvid,
                 title = obj.str("title"),
                 upName = obj.obj("owner")?.str("name").orEmpty(),
+                ownerMid = obj.obj("owner")?.lng("mid") ?: 0L,
                 viewText = "${FormatUtil.toWan(stat?.lng("view") ?: 0L)}观看",
                 coverUrl = obj.str("pic"),
                 durationText = FormatUtil.toDuration(obj.lng("duration"))
@@ -171,6 +213,7 @@ class FeedRepository @Inject constructor(
             bvid = obj.str("bvid").ifBlank { BilibiliIdConverter.aidToBvid(aid) },
             title = obj.str("title"),
             upName = obj.obj("owner")?.str("name").orEmpty(),
+            ownerMid = obj.obj("owner")?.lng("mid") ?: 0L,
             viewText = "${FormatUtil.toWan(stat?.lng("view") ?: 0L)}观看",
             coverUrl = obj.str("pic"),
             durationText = FormatUtil.toDuration(obj.lng("duration"))
@@ -357,6 +400,87 @@ class VideoRepository @Inject constructor(
 
     suspend fun sendDanmaku(cid: Long, text: String, progressMs: Long): Result<Unit> = bgCatching {
         api.sendDanmaku(cid = cid, msg = text, progressMs = progressMs, csrf = prefs.current().csrf)
+    }
+
+    suspend fun getSubtitleTracks(aid: Long, cid: Long): Result<List<SubtitleTrack>> = bgCatching {
+        if (aid <= 0L || cid <= 0L) return@bgCatching emptyList()
+        val data = api.getPlayerV2Info(aid = aid, cid = cid).jsonObject.obj("data") ?: return@bgCatching emptyList()
+        val subtitles = data.obj("subtitle")?.arr("subtitles") ?: return@bgCatching emptyList()
+        subtitles.mapNotNull { el ->
+            val o = el.jsonObject
+            val rawUrl = o.str("subtitle_url")
+            if (rawUrl.isBlank()) return@mapNotNull null
+            val url = if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl
+            SubtitleTrack(
+                id = o.lng("id"),
+                lan = o.str("lan"),
+                lanDoc = o.str("lan_doc").ifBlank { o.str("lan") },
+                url = url
+            )
+        }
+    }
+
+    suspend fun loadSubtitleCues(url: String): Result<List<SubtitleCue>> = bgCatching {
+        val raw = api.downloadRawBytes(url).string()
+        val body = Json.parseToJsonElement(raw).jsonObject.arr("body")
+        body.mapNotNull { el ->
+            val o = el.jsonObject
+            val from = o["from"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+            val to = o["to"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+            val content = o.str("content")
+            if (content.isBlank()) null else SubtitleCue(from, to, content)
+        }
+    }
+
+    suspend fun getBangumiDetail(seasonId: Long): Result<BangumiDetail> = bgCatching {
+        val result = api.getBangumiSeasonInfo(seasonId = seasonId).jsonObject.obj("result")
+            ?: error("番剧信息不存在")
+        val episodes = result.arr("episodes").map { el ->
+            val e = el.jsonObject
+            BangumiEpisode(
+                epId = e.lng("id"),
+                aid = e.lng("aid"),
+                bvid = e.str("bvid"),
+                cid = e.lng("cid"),
+                title = e.str("title"),
+                longTitle = e.str("long_title"),
+                badge = e.str("badge"),
+                coverUrl = e.str("cover")
+            )
+        }
+        val seasons = result.arr("seasons").mapNotNull { el ->
+            val s = el.jsonObject
+            val sid = s.lng("season_id")
+            if (sid <= 0L) null else BangumiSeasonOption(
+                seasonId = sid,
+                title = s.str("season_title").ifBlank { s.str("title") }
+            )
+        }
+        val rating = result.obj("rating")
+        val score = rating?.get("score")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val isFollowed = result.obj("user_status")?.int("follow") == 1
+        BangumiDetail(
+            seasonId = result.lng("season_id", seasonId),
+            title = result.str("title"),
+            coverUrl = result.str("cover"),
+            evaluate = result.str("evaluate"),
+            score = score,
+            statusText = result.obj("new_ep")?.str("desc").orEmpty(),
+            isFollowed = isFollowed,
+            episodes = episodes,
+            seasons = seasons
+        )
+    }
+
+    suspend fun toggleFollowBangumi(seasonId: Long, follow: Boolean): Result<Boolean> = bgCatching {
+        val csrf = prefs.current().csrf
+        if (csrf.isBlank()) error("请先登录")
+        if (follow) {
+            api.followBangumi(seasonId, csrf)
+        } else {
+            api.unfollowBangumi(seasonId, csrf)
+        }
+        follow
     }
 
     suspend fun getReplies(
@@ -872,6 +996,12 @@ class UserRepository @Inject constructor(
         api.modifyFollowRelation(fid, if (follow) 1 else 2, prefs.current().csrf)
     }
 
+    suspend fun blockUser(mid: Long, block: Boolean = true): Result<Unit> = bgCatching {
+        val csrf = prefs.current().csrf
+        if (csrf.isBlank()) error("请先登录")
+        api.modifyFollowRelation(mid, if (block) 5 else 6, csrf)
+    }
+
     suspend fun getFollowings(mid: Long, page: Int = 1): Result<List<UserSummary>> = bgCatching {
         api.getFollowingUsers(mid, page).jsonObject.obj("data")?.arr("list")?.map { el ->
             val o = el.jsonObject
@@ -966,6 +1096,12 @@ class UserRepository @Inject constructor(
 
     suspend fun createFavoriteFolder(title: String, intro: String, isPrivate: Boolean): Result<Unit> = bgCatching {
         api.createFavoriteFolder(title, intro, if (isPrivate) 1 else 0, prefs.current().csrf)
+    }
+
+    suspend fun deleteFavoriteFolder(mediaId: Long): Result<Unit> = bgCatching {
+        val csrf = prefs.current().csrf
+        if (csrf.isBlank()) error("请先登录")
+        api.deleteFavoriteFolder(mediaId.toString(), csrf)
     }
 
     suspend fun getMedalWall(mid: Long): Result<List<MedalInfo>> = bgCatching {

@@ -1,5 +1,6 @@
 package cn.satinau.bilitanuki.ui.screens.user
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -7,6 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,6 +94,10 @@ class UserCenterViewModel @Inject constructor(
 
     fun createFolder(title: String, mid: Long) = viewModelScope.launch {
         userRepo.createFavoriteFolder(title, "", false).onSuccess { loadFavorites(mid) }
+    }
+
+    fun deleteFolder(mediaId: Long, mid: Long) = viewModelScope.launch {
+        userRepo.deleteFavoriteFolder(mediaId).onSuccess { loadFavorites(mid) }
     }
 
     fun loadMedals(mid: Long) = viewModelScope.launch {
@@ -180,7 +188,8 @@ fun MySpaceScreen(
             "创作中心" to WearRoutes.creativeCenter(),
             "硬币记录" to WearRoutes.accountLogs("coin"),
             "经验记录" to WearRoutes.accountLogs("exp"),
-            "登录记录" to WearRoutes.accountLogs("login")
+            "登录记录" to WearRoutes.accountLogs("login"),
+            "切换账号" to WearRoutes.ACCOUNTS
         )
         items(entries) { (label, route) ->
             Button(
@@ -294,16 +303,20 @@ fun UserProfileScreen(
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) }
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
-                ) {
+                ButtonGroup(modifier = Modifier.fillMaxWidth()) {
                     listOf(0 to "动态", 1 to "视频", 2 to "专栏").forEach { (idx, label) ->
-                        CompactButton(
-                            onClick = { viewModel.selectedProfileTab.value = idx },
-                            colors = if (selectedTab == idx) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
-                            label = { Text(label) }
-                        )
+                        TextToggleButton(
+                            checked = selectedTab == idx,
+                            onCheckedChange = { viewModel.selectedProfileTab.value = idx },
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -440,6 +453,7 @@ fun FollowUsersScreen(mid: Long, onOpenUser: (Long) -> Unit, viewModel: UserCent
 @Composable
 fun FavoriteFoldersScreen(mid: Long, onOpenFolder: (Long, String) -> Unit, viewModel: UserCenterViewModel = hiltViewModel()) {
     val list by viewModel.folders.collectAsStateWithLifecycle()
+    var pendingDeleteFolder by remember { mutableStateOf<FavoriteFolder?>(null) }
     LaunchedEffect(mid) { viewModel.loadFavorites(mid) }
     BiliListScreen(title = "收藏夹") { spec ->
         item {
@@ -454,11 +468,58 @@ fun FavoriteFoldersScreen(mid: Long, onOpenFolder: (Long, String) -> Unit, viewM
         items(list, key = { it.id }) { f ->
             Button(
                 onClick = { onOpenFolder(f.id, f.title) },
+                onLongClick = if (f.title != "默认收藏夹") {
+                    { pendingDeleteFolder = f }
+                } else null,
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) },
                 label = { Text(f.title) },
                 secondaryLabel = { Text("${f.mediaCount} 个视频") }
             )
+        }
+    }
+
+    pendingDeleteFolder?.let { folder ->
+        Dialog(
+            onDismissRequest = { pendingDeleteFolder = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                BiliListScreen(
+                    title = "收藏夹操作",
+                    edgeButtonText = "取消",
+                    onEdgeButtonClick = { pendingDeleteFolder = null }
+                ) { spec ->
+                    item {
+                        Text(
+                            text = folder.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    item {
+                        Button(
+                            onClick = {
+                                viewModel.deleteFolder(folder.id, mid)
+                                pendingDeleteFolder = null
+                            },
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = remember(spec) { SurfaceTransformation(spec) },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            ),
+                            icon = { Icon(BiliIcons.ExitToApp, contentDescription = null) },
+                            label = { Text("删除收藏夹") }
+                        )
+                    }
+                }
+            }
         }
     }
 }

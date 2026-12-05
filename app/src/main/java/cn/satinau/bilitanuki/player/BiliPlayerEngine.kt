@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.AudioAttributes
@@ -335,8 +336,12 @@ fun DanmakuOverlayCanvas(
         }
     }
 
-    val baseShadow = remember {
-        Shadow(color = Color(0xCC000000), offset = Offset(1f, 1f), blurRadius = 2f)
+    val baseShadow = remember(opacity) {
+        Shadow(
+            color = Color.Black.copy(alpha = 0.45f * opacity),
+            offset = Offset(1.2f, 1.2f),
+            blurRadius = 3f
+        )
     }
 
     Canvas(modifier = modifier.fillMaxSize()) {
@@ -364,6 +369,7 @@ fun DanmakuOverlayCanvas(
                 val style = TextStyle(
                     color = Color(0xFF000000.toInt() or entry.item.colorInt).copy(alpha = opacity),
                     fontSize = (11.5f * fontScale).sp,
+                    fontWeight = FontWeight.Medium,
                     shadow = baseShadow
                 )
                 val layoutResult = textMeasurer.measure(

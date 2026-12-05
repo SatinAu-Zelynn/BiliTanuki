@@ -176,19 +176,23 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
                 transformation = remember(spec) { SurfaceTransformation(spec) }
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
-                ) {
+                ButtonGroup(modifier = Modifier.fillMaxWidth()) {
                     listOf("video" to "视频", "media_bangumi" to "番剧", "bili_user" to "UP主").forEach { (k, label) ->
-                        CompactButton(
-                            onClick = {
+                        TextToggleButton(
+                            checked = type == k,
+                            onCheckedChange = {
                                 viewModel.searchType.value = k
                                 if (query.isNotBlank()) viewModel.search(query)
                             },
-                            colors = if (type == k) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
-                            label = { Text(label) }
-                        )
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -282,6 +286,7 @@ fun DynamicFeedScreen(
     onOpenVideo: (VideoCard) -> Unit,
     onOpenDynamicDetail: (String) -> Unit,
     onOpenUser: (Long) -> Unit,
+    onOpenLive: () -> Unit,
     viewModel: DynamicViewModel = hiltViewModel()
 ) {
     val items by viewModel.items.collectAsStateWithLifecycle()
@@ -293,17 +298,42 @@ fun DynamicFeedScreen(
         error != null && items.isEmpty() -> WearErrorBox(error!!) { viewModel.load(true) }
         else -> BiliListScreen(
             title = "动态",
-            edgeButtonText = "加载更多",
-            onEdgeButtonClick = { viewModel.load(false) }
+            onLoadMore = { viewModel.load(false) }
         ) { spec ->
-            item {
-                WearRemoteInputButton(
-                    label = "发布文字动态",
-                    promptHint = "分享此刻想法...",
-                    modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
-                    transformation = remember(spec) { SurfaceTransformation(spec) },
-                    onResult = { viewModel.sendDynamic(it) }
-                )
+            item(key = "dynamic_toolbar") {
+                Card(
+                    onClick = {},
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, spec),
+                    transformation = remember(spec) { SurfaceTransformation(spec) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = onOpenLive,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(BiliIcons.LiveTv, contentDescription = "关注直播", modifier = Modifier.size(20.dp))
+                        }
+                        WearRemoteInputButton(
+                            label = "发布动态",
+                            promptHint = "分享此刻想法...",
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            onResult = { viewModel.sendDynamic(it) }
+                        )
+                    }
+                }
             }
             items(items, key = { it.id }) { dyn ->
                 DynamicFeedCard(

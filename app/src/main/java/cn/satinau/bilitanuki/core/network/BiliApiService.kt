@@ -187,6 +187,20 @@ interface BiliApiService {
         @Query("ep_id") epId: Long? = null
     ): JsonElement
 
+    @FormUrlEncoded
+    @POST("https://api.bilibili.com/pgc/web/follow/add")
+    suspend fun followBangumi(
+        @Field("season_id") seasonId: Long,
+        @Field("csrf") csrf: String
+    ): JsonElement
+
+    @FormUrlEncoded
+    @POST("https://api.bilibili.com/pgc/web/follow/del")
+    suspend fun unfollowBangumi(
+        @Field("season_id") seasonId: Long,
+        @Field("csrf") csrf: String
+    ): JsonElement
+
     @GET("https://api.bilibili.com/x/series/archives")
     suspend fun getSeriesArchives(
         @Query("mid") mid: Long,
@@ -444,6 +458,13 @@ interface BiliApiService {
         @Field("title") title: String,
         @Field("intro") intro: String,
         @Field("privacy") privacy: Int,
+        @Field("csrf") csrf: String
+    ): JsonElement
+
+    @FormUrlEncoded
+    @POST("https://api.bilibili.com/x/v3/fav/folder/del")
+    suspend fun deleteFavoriteFolder(
+        @Field("media_ids") mediaIds: String,
         @Field("csrf") csrf: String
     ): JsonElement
 

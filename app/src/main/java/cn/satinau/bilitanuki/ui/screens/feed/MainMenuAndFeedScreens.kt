@@ -1,11 +1,17 @@
 package cn.satinau.bilitanuki.ui.screens.feed
 
 import android.app.Activity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -16,6 +22,7 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import cn.satinau.bilitanuki.core.datastore.AppPreferencesRepository
 import cn.satinau.bilitanuki.core.datastore.UserPreferences
 import cn.satinau.bilitanuki.data.repository.FeedRepository
+import cn.satinau.bilitanuki.data.repository.UserRepository
 import cn.satinau.bilitanuki.model.TimelineDay
 import cn.satinau.bilitanuki.model.VideoCard
 import cn.satinau.bilitanuki.ui.components.*
@@ -127,7 +134,8 @@ private fun mapMenuKey(key: String, prefs: UserPreferences): MenuEntry? = when (
 
 @HiltViewModel
 class VideoFeedViewModel @Inject constructor(
-    private val feedRepository: FeedRepository
+    private val feedRepository: FeedRepository,
+    private val userRepository: UserRepository
 ) : ViewModel() {
     data class UiState(
         val items: List<VideoCard> = emptyList(),
@@ -138,6 +146,15 @@ class VideoFeedViewModel @Inject constructor(
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    fun purifyVideo(video: VideoCard, blockUp: Boolean) {
+        _state.update { state ->
+            state.copy(items = state.items.filterNot { it.aid == video.aid && it.bvid == video.bvid })
+        }
+        if (blockUp && video.ownerMid > 0L) {
+            viewModelScope.launch { userRepository.blockUser(video.ownerMid, block = true) }
+        }
+    }
 
     fun load(type: FeedType, refresh: Boolean = false) {
         if (_state.value.loading) return
@@ -173,6 +190,7 @@ fun VideoFeedScreen(
     viewModel: VideoFeedViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var pendingPurifyVideo by remember { mutableStateOf<VideoCard?>(null) }
 
     LaunchedEffect(feedType) {
         if (state.items.isEmpty()) viewModel.load(feedType, refresh = true)
@@ -183,8 +201,7 @@ fun VideoFeedScreen(
         state.error != null && state.items.isEmpty() -> WearErrorBox(state.error!!) { viewModel.load(feedType, true) }
         else -> BiliListScreen(
             title = feedType.title,
-            edgeButtonText = if (state.loading) "加载中..." else "加载更多",
-            onEdgeButtonClick = { viewModel.load(feedType, refresh = false) }
+            onLoadMore = { viewModel.load(feedType, refresh = false) }
         ) { spec ->
             item {
                 CompactButton(
@@ -194,8 +211,80 @@ fun VideoFeedScreen(
                 )
             }
             items(state.items, key = { it.bvid.ifBlank { it.aid.toString() } }) { video ->
-                VideoMd3eCard(video = video, transformationSpec = spec) {
+                VideoMd3eCard(
+                    video = video,
+                    transformationSpec = spec,
+                    onLongClick = if (feedType == FeedType.RECOMMEND) {
+                        { pendingPurifyVideo = video }
+                    } else null
+                ) {
                     onOpenVideo(video)
+                }
+            }
+            if (state.loading && state.items.isNotEmpty()) {
+                item(key = "feed_loading_more") {
+                    Text(
+                        text = "正在加载更多...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    pendingPurifyVideo?.let { target ->
+        Dialog(
+            onDismissRequest = { pendingPurifyVideo = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                BiliListScreen(
+                    title = "视频操作",
+                    edgeButtonText = "取消",
+                    onEdgeButtonClick = { pendingPurifyVideo = null }
+                ) { spec ->
+                    item {
+                        Text(
+                            text = target.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    item {
+                        Button(
+                            onClick = {
+                                viewModel.purifyVideo(target, blockUp = true)
+                                pendingPurifyVideo = null
+                            },
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = remember(spec) { SurfaceTransformation(spec) },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            ),
+                            icon = { Icon(BiliIcons.AutoAwesome, contentDescription = null) },
+                            label = { Text("净化并拉黑 UP 主") }
+                        )
+                    }
+                    item {
+                        Button(
+                            onClick = {
+                                viewModel.purifyVideo(target, blockUp = false)
+                                pendingPurifyVideo = null
+                            },
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = remember(spec) { SurfaceTransformation(spec) },
+                            colors = ButtonDefaults.filledTonalButtonColors(),
+                            icon = { Icon(BiliIcons.ExitToApp, contentDescription = null) },
+                            label = { Text("仅隐藏此视频") }
+                        )
+                    }
                 }
             }
         }

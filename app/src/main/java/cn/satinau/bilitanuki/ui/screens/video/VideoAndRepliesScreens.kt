@@ -1,6 +1,11 @@
 package cn.satinau.bilitanuki.ui.screens.video
 
+import android.app.RemoteInput
+import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.wear.input.RemoteInputIntentHelper
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -570,33 +575,54 @@ fun RepliesScreen(
         loading && list.isEmpty() -> WearLoadingBox("加载评论...")
         error != null && list.isEmpty() -> WearErrorBox(error!!) { viewModel.load(oid, type, reset = true) }
         else -> {
+            val context = LocalContext.current
             val displayCount = if (totalCount > 0) FormatUtil.toWan(totalCount.toLong()) else list.size.toString()
             BiliListScreen(
                 title = "评论区 ($displayCount)",
-                edgeButtonText = if (isEnd) null else if (loadingMore) "加载中..." else "加载更多",
-                onEdgeButtonClick = if (isEnd) null else ({ viewModel.load(oid, type, reset = false) })
+                onLoadMore = if (isEnd) null else ({ viewModel.load(oid, type, reset = false) })
             ) { spec ->
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                item(key = "reply_toolbar") {
+                    Card(
+                        onClick = {},
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, spec),
+                        transformation = remember(spec) { SurfaceTransformation(spec) }
                     ) {
-                        WearRemoteInputButton(
-                            label = "发表评论",
-                            promptHint = "输入评论内容",
-                            modifier = Modifier.weight(1f).transformedHeight(this@item, spec),
-                            transformation = remember(spec) { SurfaceTransformation(spec) },
-                            onResult = { viewModel.send(oid, type, it) }
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WearRemoteInputButton(
+                                label = "发表评论",
+                                promptHint = "输入评论内容",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                onResult = { viewModel.send(oid, type, it) }
+                            )
+                            FilledTonalIconButton(
+                                onClick = {
+                                    val nextLabel = if (sortMode == 3) "已切换为时间排序" else "已切换为热度排序"
+                                    viewModel.toggleSort(oid, type)
+                                    Toast.makeText(context, nextLabel, Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    BiliIcons.SwapVert,
+                                    contentDescription = if (sortMode == 3) "当前热度排序，点击切时间" else "当前时间排序，点击切热度",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
-                }
-                item {
-                    CompactButton(
-                        onClick = { viewModel.toggleSort(oid, type) },
-                        icon = { Icon(BiliIcons.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(if (sortMode == 3) "热度排序" else "时间排序") }
-                    )
                 }
                 items(list, key = { it.rpid }) { reply ->
                     ReplyMd3eCard(
@@ -608,6 +634,15 @@ fun RepliesScreen(
                         onAvatarClick = { if (reply.author.mid > 0L) onOpenUser(reply.author.mid) },
                         onLikeClick = { viewModel.toggleLike(reply) }
                     )
+                }
+                if (loadingMore) {
+                    item(key = "replies_loading_more") {
+                        Text(
+                            text = "正在加载更多...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -708,6 +743,34 @@ fun ReplyDetailScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
 
     val resolvedUpMid = if (fetchedUpMid > 0L) fetchedUpMid else initialUpMid
+    var pendingReplyTarget by remember { mutableStateOf<ReplyItem?>(null) }
+    val replyInputKey = "wear_sub_reply_input"
+    val subReplyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data: Intent = result.data ?: return@rememberLauncherForActivityResult
+        val input = RemoteInput.getResultsFromIntent(data)?.getCharSequence(replyInputKey)?.toString()?.trim()
+        val target = pendingReplyTarget
+        pendingReplyTarget = null
+        if (!input.isNullOrEmpty() && target != null) {
+            val message = if (target.rpid == rootRpid) {
+                input
+            } else {
+                "回复 @${target.author.name} : $input"
+            }
+            viewModel.sendSubReply(oid, type, rootRpid, target.rpid, message)
+        }
+    }
+    fun launchReplyFor(target: ReplyItem) {
+        pendingReplyTarget = target
+        val hint = if (target.rpid == rootRpid) "回复评论" else "回复 @${target.author.name}"
+        val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
+        RemoteInputIntentHelper.putRemoteInputsExtra(
+            intent,
+            listOf(RemoteInput.Builder(replyInputKey).setLabel(hint).build())
+        )
+        subReplyLauncher.launch(intent)
+    }
 
     LaunchedEffect(oid, type, rootRpid) { viewModel.load(oid, type, rootRpid, reset = true) }
 
@@ -718,8 +781,7 @@ fun ReplyDetailScreen(
         }
         else -> BiliListScreen(
             title = "评论详情",
-            edgeButtonText = if (isEnd) null else if (loadingMore) "加载中..." else "加载更多",
-            onEdgeButtonClick = if (isEnd) null else ({ viewModel.load(oid, type, rootRpid, reset = false) })
+            onLoadMore = if (isEnd) null else ({ viewModel.load(oid, type, rootRpid, reset = false) })
         ) { spec ->
             root?.let { rootItem ->
                 item(key = "root_${rootItem.rpid}") {
@@ -728,7 +790,7 @@ fun ReplyDetailScreen(
                         upMid = resolvedUpMid,
                         isDetail = true,
                         transformationSpec = spec,
-                        onCardClick = {},
+                        onCardClick = { launchReplyFor(rootItem) },
                         onAvatarClick = { if (rootItem.author.mid > 0L) onOpenUser(rootItem.author.mid) },
                         onLikeClick = { viewModel.toggleLike(rootItem) }
                     )
@@ -768,7 +830,7 @@ fun ReplyDetailScreen(
                         upMid = resolvedUpMid,
                         isDetail = true,
                         transformationSpec = spec,
-                        onCardClick = {},
+                        onCardClick = { launchReplyFor(sub) },
                         onAvatarClick = { if (sub.author.mid > 0L) onOpenUser(sub.author.mid) },
                         onLikeClick = { viewModel.toggleLike(sub) }
                     )
@@ -1287,5 +1349,163 @@ fun AddFavoriteScreen(
                 .padding(bottom = 10.dp),
             label = { Text("保存") }
         )
+    }
+}
+
+@HiltViewModel
+class BangumiDetailViewModel @Inject constructor(
+    private val videoRepo: VideoRepository
+) : ViewModel() {
+    data class UiState(
+        val detail: BangumiDetail? = null,
+        val loading: Boolean = true,
+        val error: String? = null
+    )
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    fun load(seasonId: Long) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = null) }
+            videoRepo.getBangumiDetail(seasonId)
+                .onSuccess { d -> _state.update { it.copy(detail = d, loading = false) } }
+                .onFailure { e -> _state.update { it.copy(loading = false, error = e.message ?: "加载失败") } }
+        }
+    }
+
+    fun toggleFollow() {
+        val current = _state.value.detail ?: return
+        val target = !current.isFollowed
+        viewModelScope.launch {
+            videoRepo.toggleFollowBangumi(current.seasonId, target).onSuccess { followed ->
+                _state.update { it.copy(detail = current.copy(isFollowed = followed)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun BangumiDetailScreen(
+    seasonId: Long,
+    onPlayEpisode: (BangumiEpisode) -> Unit,
+    viewModel: BangumiDetailViewModel = hiltViewModel()
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(seasonId) { viewModel.load(seasonId) }
+
+    when {
+        state.loading && state.detail == null -> WearLoadingBox("加载番剧...")
+        state.error != null && state.detail == null -> WearErrorBox(state.error ?: "加载失败") { viewModel.load(seasonId) }
+        else -> {
+            val detail = state.detail ?: return
+            BiliListScreen(title = detail.title) { spec ->
+                item {
+                    Card(
+                        onClick = {},
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        transformation = remember(spec) { SurfaceTransformation(spec) }
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (detail.coverUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = detail.coverUrl,
+                                    contentDescription = detail.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(84.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            }
+                            Text(
+                                text = detail.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val meta = buildList {
+                                if (detail.score.isNotBlank()) add("评分 ${detail.score}")
+                                if (detail.statusText.isNotBlank()) add(detail.statusText)
+                            }.joinToString(" · ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (detail.evaluate.isNotBlank()) {
+                                Text(
+                                    text = detail.evaluate,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    Button(
+                        onClick = { viewModel.toggleFollow() },
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        transformation = remember(spec) { SurfaceTransformation(spec) },
+                        colors = if (detail.isFollowed) {
+                            ButtonDefaults.filledTonalButtonColors()
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        icon = {
+                            Icon(
+                                if (detail.isFollowed) BiliIcons.Star else BiliIcons.StarBorder,
+                                contentDescription = null
+                            )
+                        },
+                        label = { Text(if (detail.isFollowed) "已追番" else "追番") }
+                    )
+                }
+                if (detail.seasons.size > 1) {
+                    item {
+                        Text(
+                            text = "系列季",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(detail.seasons, key = { "s_${it.seasonId}" }) { season ->
+                        val active = season.seasonId == detail.seasonId
+                        Button(
+                            onClick = { if (!active) viewModel.load(season.seasonId) },
+                            modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                            transformation = remember(spec) { SurfaceTransformation(spec) },
+                            colors = if (active) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                            label = { Text(season.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                }
+                item {
+                    Text(
+                        text = "选集 (${detail.episodes.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                items(detail.episodes, key = { it.epId }) { ep ->
+                    val label = if (ep.longTitle.isNotBlank()) "第${ep.title}话 ${ep.longTitle}" else ep.title
+                    Button(
+                        onClick = { onPlayEpisode(ep) },
+                        modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
+                        transformation = remember(spec) { SurfaceTransformation(spec) },
+                        colors = ButtonDefaults.filledTonalButtonColors(),
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        secondaryLabel = ep.badge.takeIf { it.isNotBlank() }?.let { { Text(it) } }
+                    )
+                }
+            }
+        }
     }
 }

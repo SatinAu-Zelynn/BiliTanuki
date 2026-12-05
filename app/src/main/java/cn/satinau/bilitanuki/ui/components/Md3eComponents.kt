@@ -4,34 +4,49 @@ import android.app.RemoteInput
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,7 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
@@ -304,15 +324,70 @@ fun BiliListScreen(
     title: String,
     edgeButtonText: String? = null,
     onEdgeButtonClick: (() -> Unit)? = null,
+    onLoadMore: (() -> Unit)? = null,
     content: TransformingLazyColumnScope.(TransformationSpec) -> Unit
 ) {
     val columnState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
+    val coroutineScope = rememberCoroutineScope()
+    val latestOnLoadMore by rememberUpdatedState(onLoadMore)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
+    // 修复从二级页面返回后 TransformingLazyColumn 可见项初始小尺寸：在 ON_RESUME 时同帧整数像素滚动-复位以触发重测
+    suspend fun refreshTransformsImmediate() {
+        suspend fun nudgeOnce() {
+            val moved = columnState.scrollBy(2f)
+            if (moved != 0f) {
+                columnState.scrollBy(-moved)
+            } else {
+                val back = columnState.scrollBy(-2f)
+                if (back != 0f) columnState.scrollBy(-back)
+            }
+        }
+        withFrameNanos {}
+        nudgeOnce()
+        withFrameNanos {}
+        nudgeOnce()
+    }
+
+    DisposableEffect(lifecycleOwner, columnState) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                coroutineScope.launch { refreshTransformsImmediate() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 接近列表底部 3 项内自动触发无感加载
+    LaunchedEffect(columnState) {
+        snapshotFlow {
+            val info = columnState.layoutInfo
+            val lastVisible = info.visibleItems.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 3
+        }
+            .distinctUntilChanged()
+            .collect { nearBottom ->
+                if (nearBottom) latestOnLoadMore?.invoke()
+            }
+    }
+
+    val layoutDirection = LocalLayoutDirection.current
     val listBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
+        val resolvedPadding = if (edgeButtonText == null || onEdgeButtonClick == null) {
+            PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                top = contentPadding.calculateTopPadding(),
+                end = contentPadding.calculateEndPadding(layoutDirection),
+                bottom = contentPadding.calculateBottomPadding() + 36.dp
+            )
+        } else {
+            contentPadding
+        }
         TransformingLazyColumn(
             state = columnState,
-            contentPadding = contentPadding,
+            contentPadding = resolvedPadding,
             modifier = Modifier.fillMaxSize()
         ) {
             item(key = "bili_list_header", contentType = "header") {
@@ -364,6 +439,7 @@ fun BiliListScreen(
 fun TransformingLazyColumnItemScope.VideoMd3eCard(
     video: VideoCard,
     transformationSpec: TransformationSpec,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val surfaceTransformation = remember(transformationSpec) { SurfaceTransformation(transformationSpec) }
@@ -393,6 +469,7 @@ fun TransformingLazyColumnItemScope.VideoMd3eCard(
 
     Card(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = Modifier
             .fillMaxWidth()
             .transformedHeight(this, transformationSpec),
@@ -502,4 +579,109 @@ fun WearRemoteInputButton(
         icon = { Icon(BiliIcons.Edit, contentDescription = null) },
         label = { Text(label) }
     )
+}
+
+/**
+ * Material 3 Expressive 风格胶囊刻度竖条滑块：左右两段圆角胶囊轨道 + 轨道圆点刻度 + 居中竖条滑块。
+ */
+@Composable
+fun Md3eExpressiveSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    modifier: Modifier = Modifier
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+    val activeDotColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.65f)
+    val inactiveDotColor = activeColor.copy(alpha = 0.75f)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    fun snapAndEmit(rawFraction: Float) {
+        val clamped = rawFraction.coerceIn(0f, 1f)
+        val snapped = if (steps > 0) {
+            val totalIntervals = steps + 1
+            kotlin.math.round(clamped * totalIntervals) / totalIntervals.toFloat()
+        } else {
+            clamped
+        }
+        latestOnValueChange(valueRange.start + snapped * span)
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .pointerInput(valueRange, steps) {
+                detectTapGestures { offset ->
+                    snapAndEmit(offset.x / size.width.coerceAtLeast(1).toFloat())
+                }
+            }
+            .pointerInput(valueRange, steps) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    snapAndEmit(change.position.x / size.width.coerceAtLeast(1).toFloat())
+                }
+            }
+    ) {
+        val trackHeight = 14.dp.toPx()
+        val trackRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+        val trackTop = (size.height - trackHeight) / 2f
+        val thumbWidth = 4.dp.toPx()
+        val thumbHeight = 30.dp.toPx()
+        val thumbGap = 4.dp.toPx()
+
+        val usableWidth = (size.width - thumbWidth).coerceAtLeast(1f)
+        val thumbCenterX = thumbWidth / 2f + usableWidth * fraction
+
+        val leftTrackEnd = (thumbCenterX - thumbWidth / 2f - thumbGap).coerceAtLeast(0f)
+        if (leftTrackEnd > 2f) {
+            drawRoundRect(
+                color = activeColor,
+                topLeft = Offset(0f, trackTop),
+                size = Size(leftTrackEnd, trackHeight),
+                cornerRadius = trackRadius
+            )
+        }
+
+        val rightTrackStart = (thumbCenterX + thumbWidth / 2f + thumbGap).coerceAtMost(size.width)
+        val rightTrackWidth = (size.width - rightTrackStart).coerceAtLeast(0f)
+        if (rightTrackWidth > 2f) {
+            drawRoundRect(
+                color = inactiveTrackColor,
+                topLeft = Offset(rightTrackStart, trackTop),
+                size = Size(rightTrackWidth, trackHeight),
+                cornerRadius = trackRadius
+            )
+        }
+
+        val dotRadius = 2.dp.toPx()
+        val dotCount = if (steps > 0) steps + 2 else 11
+        val dotMargin = trackHeight / 2f
+        val dotSpan = (size.width - dotMargin * 2f).coerceAtLeast(1f)
+        for (i in 0 until dotCount) {
+            val dotX = dotMargin + dotSpan * (i.toFloat() / (dotCount - 1).coerceAtLeast(1))
+            val inLeftTrack = dotX < leftTrackEnd - dotRadius
+            val inRightTrack = dotX > rightTrackStart + dotRadius
+            if (inLeftTrack || inRightTrack) {
+                drawCircle(
+                    color = if (inLeftTrack) activeDotColor else inactiveDotColor,
+                    radius = dotRadius,
+                    center = Offset(dotX, size.height / 2f)
+                )
+            }
+        }
+
+        val thumbTop = (size.height - thumbHeight) / 2f
+        drawRoundRect(
+            color = activeColor,
+            topLeft = Offset(thumbCenterX - thumbWidth / 2f, thumbTop),
+            size = Size(thumbWidth, thumbHeight),
+            cornerRadius = CornerRadius(thumbWidth / 2f, thumbWidth / 2f)
+        )
+    }
 }

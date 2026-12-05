@@ -33,6 +33,29 @@ data class SearchHistoryEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "saved_accounts")
+data class SavedAccountEntity(
+    @PrimaryKey val mid: Long,
+    val name: String,
+    val avatar: String,
+    val cookies: String,
+    val csrf: String,
+    val accessKey: String = "",
+    val refreshToken: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "playback_progress")
+data class PlaybackProgressEntity(
+    @PrimaryKey val cid: Long,
+    val aid: Long,
+    val bvid: String,
+    val title: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
@@ -69,12 +92,49 @@ interface SearchHistoryDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface SavedAccountDao {
+    @Query("SELECT * FROM saved_accounts ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<SavedAccountEntity>>
+
+    @Query("SELECT * FROM saved_accounts WHERE mid = :mid LIMIT 1")
+    suspend fun getByMid(mid: Long): SavedAccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(account: SavedAccountEntity)
+
+    @Query("DELETE FROM saved_accounts WHERE mid = :mid")
+    suspend fun deleteByMid(mid: Long)
+}
+
+@Dao
+interface PlaybackProgressDao {
+    @Query("SELECT * FROM playback_progress WHERE cid = :cid LIMIT 1")
+    suspend fun getByCid(cid: Long): PlaybackProgressEntity?
+
+    @Query("SELECT * FROM playback_progress ORDER BY updatedAt DESC LIMIT 50")
+    fun observeRecent(): Flow<List<PlaybackProgressEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(progress: PlaybackProgressEntity)
+
+    @Query("DELETE FROM playback_progress WHERE cid = :cid")
+    suspend fun deleteByCid(cid: Long)
+}
+
 @Database(
-    entities = [DownloadTaskEntity::class, SearchHistoryEntity::class],
-    version = 1,
+    entities = [
+        DownloadTaskEntity::class,
+        SearchHistoryEntity::class,
+        SavedAccountEntity::class,
+        PlaybackProgressEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class BiliWearDatabase : RoomDatabase() {
     abstract fun downloadTaskDao(): DownloadTaskDao
     abstract fun searchHistoryDao(): SearchHistoryDao
+    abstract fun savedAccountDao(): SavedAccountDao
+    abstract fun playbackProgressDao(): PlaybackProgressDao
 }

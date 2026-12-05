@@ -53,12 +53,12 @@ data class UserPreferences(
     val privateMsgAutoReadEnable: Boolean = true,
 
     // Player & Quality Settings
-    val selectedPlayer: String = "terminalPlayer", // terminalPlayer / mtvPlayer / aliangPlayer / system
     val defaultQualityQn: Int = 64, // 16=360P, 32=480P, 64=720P, 80=1080P
     val playerMediaSessionEnable: Boolean = true,
     val danmakuEnabled: Boolean = true,
+    val rememberDanmakuState: Boolean = true,
     val newDanmakuApi: Boolean = true,
-    val danmakuOpacity: Float = 0.85f,
+    val danmakuOpacity: Float = 0.8f,
     val danmakuFontScale: Float = 1.0f,
     val coverPlayEnabled: Boolean = false,
 
@@ -121,10 +121,10 @@ class AppPreferencesRepository @Inject constructor(
         val PRIVATE_MSG_BADGE = booleanPreferencesKey("private_msg_unread_badge_enable")
         val PRIVATE_MSG_AUTO_READ = booleanPreferencesKey("private_msg_auto_read_enable")
 
-        val PLAYER = stringPreferencesKey("player")
         val DEFAULT_QN = intPreferencesKey("default_qn")
         val MEDIA_SESSION = booleanPreferencesKey("player_media_session_enable")
         val DANMAKU_ENABLED = booleanPreferencesKey("danmaku_enabled")
+        val REMEMBER_DANMAKU_STATE = booleanPreferencesKey("remember_danmaku_state")
         val NEW_DANMAKU_API = booleanPreferencesKey("new_danmaku_api")
         val DANMAKU_OPACITY = floatPreferencesKey("danmaku_opacity")
         val DANMAKU_FONT_SCALE = floatPreferencesKey("danmaku_font_scale")
@@ -177,12 +177,12 @@ class AppPreferencesRepository @Inject constructor(
             messageUpdateNum = p[Keys.MESSAGE_UPDATE_NUM] ?: 0,
             privateMsgUnreadBadgeEnable = p[Keys.PRIVATE_MSG_BADGE] ?: true,
             privateMsgAutoReadEnable = p[Keys.PRIVATE_MSG_AUTO_READ] ?: true,
-            selectedPlayer = p[Keys.PLAYER] ?: "terminalPlayer",
             defaultQualityQn = p[Keys.DEFAULT_QN] ?: 64,
             playerMediaSessionEnable = p[Keys.MEDIA_SESSION] ?: true,
             danmakuEnabled = p[Keys.DANMAKU_ENABLED] ?: true,
+            rememberDanmakuState = p[Keys.REMEMBER_DANMAKU_STATE] ?: true,
             newDanmakuApi = p[Keys.NEW_DANMAKU_API] ?: true,
-            danmakuOpacity = p[Keys.DANMAKU_OPACITY] ?: 0.85f,
+            danmakuOpacity = p[Keys.DANMAKU_OPACITY] ?: 0.8f,
             danmakuFontScale = p[Keys.DANMAKU_FONT_SCALE] ?: 1.0f,
             coverPlayEnabled = p[Keys.COVER_PLAY] ?: false,
             useDynamicColor = p[Keys.DYNAMIC_COLOR] ?: true,

@@ -8,11 +8,43 @@ data class VideoCard(
     val bvid: String = "",
     val title: String = "",
     val upName: String = "",
+    val ownerMid: Long = 0L,
     val viewText: String = "",
     val coverUrl: String = "",
     val durationText: String = "",
     val seasonId: Long = 0L,
     val isBangumi: Boolean = false
+)
+
+@Serializable
+data class BangumiEpisode(
+    val epId: Long,
+    val aid: Long,
+    val bvid: String,
+    val cid: Long,
+    val title: String,
+    val longTitle: String = "",
+    val badge: String = "",
+    val coverUrl: String = ""
+)
+
+@Serializable
+data class BangumiSeasonOption(
+    val seasonId: Long,
+    val title: String
+)
+
+@Serializable
+data class BangumiDetail(
+    val seasonId: Long,
+    val title: String,
+    val coverUrl: String = "",
+    val evaluate: String = "",
+    val score: String = "",
+    val statusText: String = "",
+    val isFollowed: Boolean = false,
+    val episodes: List<BangumiEpisode> = emptyList(),
+    val seasons: List<BangumiSeasonOption> = emptyList()
 )
 
 @Serializable
@@ -119,6 +151,21 @@ data class DanmakuItem(
     val text: String,
     val colorInt: Int = 0xFFFFFF,
     val mode: Int = 1 // 1=滚动, 4=底部, 5=顶部
+)
+
+@Serializable
+data class SubtitleTrack(
+    val id: Long,
+    val lan: String,
+    val lanDoc: String,
+    val url: String
+)
+
+@Serializable
+data class SubtitleCue(
+    val fromSec: Double,
+    val toSec: Double,
+    val content: String
 )
 
 @Serializable
