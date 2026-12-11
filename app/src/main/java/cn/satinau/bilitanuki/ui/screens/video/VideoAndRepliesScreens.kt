@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.wear.input.RemoteInputIntentHelper
+import cn.satinau.bilitanuki.compat.WearRemoteInputCompatActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -567,6 +568,7 @@ fun RepliesScreen(
     val loadingMore by viewModel.loadingMore.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     val resolvedUpMid = if (fetchedUpMid > 0L) fetchedUpMid else initialUpMid
 
     LaunchedEffect(oid, type) { viewModel.ensureLoaded(oid, type) }
@@ -742,6 +744,7 @@ fun ReplyDetailScreen(
     val loadingMore by viewModel.loadingMore.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     val resolvedUpMid = if (fetchedUpMid > 0L) fetchedUpMid else initialUpMid
     var pendingReplyTarget by remember { mutableStateOf<ReplyItem?>(null) }
     val replyInputKey = "wear_sub_reply_input"
@@ -769,7 +772,7 @@ fun ReplyDetailScreen(
             intent,
             listOf(RemoteInput.Builder(replyInputKey).setLabel(hint).build())
         )
-        subReplyLauncher.launch(intent)
+        subReplyLauncher.launch(WearRemoteInputCompatActivity.resolveOrFallback(context, intent))
     }
 
     LaunchedEffect(oid, type, rootRpid) { viewModel.load(oid, type, rootRpid, reset = true) }

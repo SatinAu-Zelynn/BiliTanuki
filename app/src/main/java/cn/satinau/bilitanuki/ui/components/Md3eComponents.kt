@@ -72,6 +72,7 @@ import androidx.wear.input.RemoteInputIntentHelper
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import cn.satinau.bilitanuki.R
+import cn.satinau.bilitanuki.compat.WearRemoteInputCompatActivity
 import cn.satinau.bilitanuki.model.VideoCard
 
 private val VideoCoverShape = RoundedCornerShape(10.dp)
@@ -553,6 +554,7 @@ fun WearRemoteInputButton(
     transformation: SurfaceTransformation? = null,
     onResult: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val key = "wear_text_input"
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -572,7 +574,7 @@ fun WearRemoteInputButton(
             )
             val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
             RemoteInputIntentHelper.putRemoteInputsExtra(intent, remoteInputs)
-            launcher.launch(intent)
+            launcher.launch(WearRemoteInputCompatActivity.resolveOrFallback(context, intent))
         },
         modifier = modifier,
         transformation = transformation,

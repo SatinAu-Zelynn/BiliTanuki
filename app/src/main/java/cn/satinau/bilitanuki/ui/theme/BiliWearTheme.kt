@@ -52,7 +52,7 @@ fun BiliWearTheme(
     val context = LocalContext.current
     val colorScheme = remember(context, useDynamicColor) {
         if (useDynamicColor) {
-            dynamicColorScheme(context) ?: BiliExpressiveColorScheme
+            runCatching { dynamicColorScheme(context) }.getOrNull() ?: BiliExpressiveColorScheme
         } else {
             BiliExpressiveColorScheme
         }
